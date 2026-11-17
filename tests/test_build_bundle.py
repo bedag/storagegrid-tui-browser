@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -7,10 +8,6 @@ import pytest
 from sgbrowser import __version__
 
 ROOT = Path(__file__).resolve().parent.parent
-
-# Compiled packages are only tolerated for the test dependencies (moto and friends).
-TEST_ONLY_COMPILED = {"cryptography", "cffi", "markupsafe", "pyyaml", "charset_normalizer"}
-
 
 @pytest.mark.slow
 def test_bundle_installs_offline(tmp_path):
@@ -25,8 +22,8 @@ def test_bundle_installs_offline(tmp_path):
     wheels = out / "wheels"
     names = [w.name for w in wheels.glob("*.whl")]
     assert any(n.startswith("sgbrowser-") and n.endswith("-none-any.whl") for n in names)
-    compiled = {n.split("-")[0].lower().replace("-", "_") for n in names if not n.endswith("-none-any.whl")}
-    assert compiled <= TEST_ONLY_COMPILED, compiled
+    assert all(n.endswith("-none-any.whl") for n in names), [n for n in names if not n.endswith("-none-any.whl")]
+    assert not any(n.lower().startswith("moto") for n in names)
 
     for name in ("install.ps1", "install.sh", "run-tests.ps1", "run-tests.sh", "README.md"):
         assert (out / name).is_file(), name
@@ -48,3 +45,20 @@ def test_bundle_installs_offline(tmp_path):
     ver = subprocess.run([str(exe), "--version"], capture_output=True, text=True)
     assert ver.returncode == 0
     assert ver.stdout.strip() == f"sgbrowser {__version__}"
+
+    # The copied integration tree is self-contained: with pytest from the bundle only and no
+    # SGB_IT_* variables, everything is skipped and pytest exits 0.
+    inst = subprocess.run(
+        [str(py), "-m", "pip", "install", "--no-index", "--find-links", str(wheels),
+         "pytest", "pytest-asyncio"],
+        capture_output=True,
+        text=True,
+    )
+    assert inst.returncode == 0, inst.stdout + inst.stderr
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SGB_IT_")}
+    run = subprocess.run(
+        [str(py), "-m", "pytest", "-o", "addopts=", "-m", "integration", "tests/integration", "-v"],
+        cwd=out, capture_output=True, text=True, env=env,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "6 skipped" in run.stdout, run.stdout

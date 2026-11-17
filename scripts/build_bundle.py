@@ -5,10 +5,8 @@ Usage: python scripts/build_bundle.py [--out dist/sgbrowser-bundle]
 The bundle must install without internet on Windows and Linux hosts:
 - sgbrowser and all its runtime dependencies are pure Python (``*-none-any.whl``);
   anything else aborts the build and names the package.
-- the opt-in integration tests additionally need pytest, pytest-asyncio and moto[s3].
-  moto pulls in compiled packages (cryptography, cffi, ...). These are fetched for
-  win_amd64 and manylinux (CPython 3.14) and only used by run-tests.*; they are
-  reported but do not abort the build.
+- the opt-in integration tests additionally need pytest and pytest-asyncio (pure Python as
+  well; no moto, the tests hit a real grid). The same none-any rule applies.
 """
 
 from __future__ import annotations
@@ -21,9 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PY_VERSION = "3.14"
-TEST_DEPS = ["pytest", "pytest-asyncio", "moto[s3]", "colorama"]  # colorama: pytest on Windows
-WIN_PLATFORMS = ["win_amd64"]
-LINUX_PLATFORMS = ["manylinux2014_x86_64", "manylinux_2_17_x86_64", "manylinux_2_28_x86_64"]
+TEST_DEPS = ["pytest", "pytest-asyncio", "colorama"]  # colorama: pytest on Windows
 
 
 class BundleError(Exception):
@@ -38,13 +34,6 @@ def _run(cmd: list[str], what: str) -> None:
 
 def _pip(*args: str) -> list[str]:
     return [sys.executable, "-m", "pip", *args]
-
-
-def _platform_args(platforms: list[str]) -> list[str]:
-    args: list[str] = []
-    for p in platforms:
-        args += ["--platform", p]
-    return args
 
 
 def _verify_pure(wheels_dir: Path) -> None:
@@ -83,23 +72,14 @@ def build(out: Path) -> Path:
     )
     _verify_pure(wheels)
 
-    # Test dependencies: native, then for both target OS (markers follow the build host,
-    # hence the explicit colorama). Compiled wheels are tolerated here (moto needs them).
-    _run(
-        _pip("download", "--only-binary=:all:", "-d", str(wheels), *TEST_DEPS),
-        "Download der Test-Abhängigkeiten",
-    )
-    abi = f"cp{PY_VERSION.replace('.', '')}"
-    for platforms in (WIN_PLATFORMS, LINUX_PLATFORMS):
+    # Test dependencies (pure Python too; the live tests do not use moto). Markers follow the
+    # build host, hence the explicit colorama (pytest on Windows).
+    for extra in ([], ["--platform", "any", "--python-version", PY_VERSION, "--implementation", "py"]):
         _run(
-            _pip(
-                "download", "--only-binary=:all:", *_platform_args(platforms),
-                "--python-version", PY_VERSION, "--implementation", "cp",
-                "--abi", abi, "--abi", "abi3", "--abi", "none",
-                "-d", str(wheels), *TEST_DEPS,
-            ),
-            f"Download der Test-Abhängigkeiten ({', '.join(platforms)})",
+            _pip("download", "--only-binary=:all:", *extra, "-d", str(wheels), *TEST_DEPS),
+            "Download der Test-Abhängigkeiten",
         )
+    _verify_pure(wheels)
 
     for name, text in SCRIPTS.items():
         # newline="\n": the .sh files must keep LF line endings; PowerShell accepts LF too.
@@ -113,10 +93,8 @@ def build(out: Path) -> Path:
     )
     shutil.copy2(ROOT / "README.md", out / "README.md")
 
-    all_wheels = list(wheels.glob("*.whl"))
-    specific = sorted(w.name for w in all_wheels if not w.name.endswith("-none-any.whl"))
     print(f"Bundle: {out}")
-    print(f"Wheels: {len(all_wheels)} (nur für Tests plattformspezifisch: {len(specific)})")
+    print(f"Wheels: {len(list(wheels.glob('*.whl')))} (alle none-any)")
     return out
 
 
@@ -160,12 +138,12 @@ SCRIPTS = {
     + '"$VENV_PY" -m pip install --no-index --find-links wheels sgbrowser\n'
     'echo "Fertig. Start: .venv/bin/sgbrowser"\n',
     "run-tests.ps1": _PS_VENV
-    + '& $venvPy -m pip install --no-index --find-links wheels sgbrowser pytest pytest-asyncio "moto[s3]"\n'
+    + '& $venvPy -m pip install --no-index --find-links wheels sgbrowser pytest pytest-asyncio\n'
     'if ($LASTEXITCODE -ne 0) { throw "Installation fehlgeschlagen" }\n'
     '& $venvPy -m pytest -o addopts="" -m integration tests/integration -v\n'
     "exit $LASTEXITCODE\n",
     "run-tests.sh": _SH_VENV
-    + '"$VENV_PY" -m pip install --no-index --find-links wheels sgbrowser pytest pytest-asyncio "moto[s3]"\n'
+    + '"$VENV_PY" -m pip install --no-index --find-links wheels sgbrowser pytest pytest-asyncio\n'
     'exec "$VENV_PY" -m pytest -o addopts="" -m integration tests/integration -v\n',
 }
 

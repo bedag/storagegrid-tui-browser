@@ -28,9 +28,9 @@ python scripts/build_bundle.py            # erzeugt dist/sgbrowser-bundle/
 Das legt `.venv` an (Python >= 3.14, bevorzugt 3.15) und installiert offline aus `wheels/`
 (`--no-index --find-links wheels`). Start danach mit `.venv\Scripts\sgbrowser.exe` bzw.
 `.venv/bin/sgbrowser`. sgbrowser und alle Laufzeit-Abhängigkeiten sind reines Python
-(`*-none-any.whl`), das Bundle läuft daher auf Windows und Linux. Für die Testabhängigkeiten
-(moto: cryptography, cffi, MarkupSafe, PyYAML, charset-normalizer) enthält das Bundle zusätzlich
-CPython-3.14-Wheels für win_amd64 und manylinux x86_64.
+(`*-none-any.whl`), das Bundle läuft daher auf Windows und Linux. Auch die
+Testabhängigkeiten (pytest, pytest-asyncio) sind reines Python; das Bundle enthält ausschliesslich
+`*-none-any.whl` (der Build bricht sonst ab und nennt das Paket).
 
 ### pipx / pip
 
@@ -120,7 +120,7 @@ gelöscht, da sie nicht von sgbrowser stammen.
 
 ## Integrationstests (opt-in, gegen ein echtes Grid)
 
-Die normale Suite (`pytest`) läuft offline (httpx-MockTransport, moto) und überspringt
+Die normale Suite (`pytest`) läuft offline (httpx-MockTransport, moto; moto ist nicht Teil des Bundles) und überspringt
 `integration` und `slow`. Die Live-Tests laufen **nur gegen einen dedizierten Test-Tenant, dessen
 Name mit `sgbrowser-test` beginnt**. Legen Sie diesen Tenant vorab an (Object Lock aktivieren,
 wenn die Lock-Tests laufen sollen) und einen Tenant-User mit „Manage own S3 credentials“ und S3-Rechten.
@@ -154,7 +154,7 @@ export SGB_IT_ADMIN_URL=https://admin.grid.example.org     # usw.
 ./run-tests.sh
 ```
 
-`run-tests.*` installiert pytest, pytest-asyncio und moto aus `wheels/` und führt
+`run-tests.*` installiert pytest und pytest-asyncio aus `wheels/` und führt
 `pytest -o addopts="" -m integration tests/integration -v` aus. Aus dem Quellbaum:
 `pytest -m integration -v`. Der Bundle-Test (`pytest -m slow`) braucht Internet für `pip download`.
 
