@@ -20,6 +20,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PY_VERSION = "3.14"
 TEST_DEPS = ["pytest", "pytest-asyncio", "colorama"]  # colorama: pytest on Windows
+# Every pip call is constrained by the checked-in lock: the bundle ships exactly the tested
+# versions, never "newest". The lock also holds dev-only packages; as constraints they only
+# pin what actually gets resolved.
+LOCK = ROOT / "requirements.lock"
 
 
 class BundleError(Exception):
@@ -33,7 +37,7 @@ def _run(cmd: list[str], what: str) -> None:
 
 
 def _pip(*args: str) -> list[str]:
-    return [sys.executable, "-m", "pip", *args]
+    return [sys.executable, "-m", "pip", *args, "-c", str(LOCK)]
 
 
 def _verify_pure(wheels_dir: Path) -> None:
@@ -47,6 +51,8 @@ def _verify_pure(wheels_dir: Path) -> None:
 
 
 def build(out: Path) -> Path:
+    if not LOCK.is_file():
+        raise BundleError(f"{LOCK} fehlt (Versionen müssen gepinnt sein)")
     if out.exists():
         shutil.rmtree(out)
     wheels = out / "wheels"

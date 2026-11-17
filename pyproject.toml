@@ -7,11 +7,12 @@ name = "sgbrowser"
 version = "0.1.0"
 description = "Terminal UI for browsing NetApp StorageGRID tenants, buckets and objects"
 requires-python = ">=3.14"
+# Compatible pins (tested minor series); exact versions: requirements.lock.
 dependencies = [
-    "textual",
-    "boto3",
-    "httpx",
-    "tomli-w",
+    "textual==8.2.*",
+    "boto3==1.44.*",
+    "httpx==0.28.*",
+    "tomli-w==1.2.*",
 ]
 
 [project.optional-dependencies]

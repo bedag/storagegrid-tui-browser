@@ -24,6 +24,14 @@ def test_bundle_installs_offline(tmp_path):
     assert any(n.startswith("sgbrowser-") and n.endswith("-none-any.whl") for n in names)
     assert all(n.endswith("-none-any.whl") for n in names), [n for n in names if not n.endswith("-none-any.whl")]
     assert not any(n.lower().startswith("moto") for n in names)
+    # Versions come from requirements.lock, not "newest on PyPI".
+    lock = dict(
+        line.strip().split("==", 1)
+        for line in (ROOT / "requirements.lock").read_text(encoding="utf-8").splitlines()
+        if "==" in line
+    )
+    assert f"textual-{lock['textual']}-py3-none-any.whl" in names, names
+    assert any(n.startswith(f"boto3-{lock['boto3']}-") for n in names), names
 
     for name in ("install.ps1", "install.sh", "run-tests.ps1", "run-tests.sh", "README.md"):
         assert (out / name).is_file(), name
@@ -61,4 +69,4 @@ def test_bundle_installs_offline(tmp_path):
         cwd=out, capture_output=True, text=True, env=env,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert "6 skipped" in run.stdout, run.stdout
+    assert "7 skipped" in run.stdout, run.stdout
