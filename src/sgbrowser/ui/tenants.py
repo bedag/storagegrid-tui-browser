@@ -64,7 +64,7 @@ class TenantsScreen(Screen):
         self._usage = {}
         self._refresh_view()
         gen = self._gen
-        self.run_worker(lambda: self._fetch_accounts(gen), thread=True, exit_on_error=False)
+        self.run_worker(lambda: self._fetch_accounts(gen), thread=True)
 
     def _fetch_accounts(self, gen: int) -> None:
         app = self.app
@@ -98,7 +98,7 @@ class TenantsScreen(Screen):
         if not pending:
             return
         gen = self._gen
-        self.run_worker(lambda: self._fetch_usage(gen, pending), thread=True, exit_on_error=False)
+        self.run_worker(lambda: self._fetch_usage(gen, pending), thread=True)
 
     def _fetch_usage(self, gen: int, accounts: list[Account]) -> None:
         app = self.app
@@ -224,4 +224,4 @@ class TenantsScreen(Screen):
 
     def action_back(self) -> None:
         self.app.pop_screen()
-        self.app.close_grid()  # type: ignore[attr-defined]
+        self.app.close_grid_async()  # type: ignore[attr-defined]

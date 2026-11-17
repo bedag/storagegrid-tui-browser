@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -44,6 +45,7 @@ class SgBrowserApp(App):
         self.grid_username = ""  # not a secret; prefills the re-login dialog
         self.shutting_down = False
         self._relogin_active = False
+        self._tenant_locks: dict[str, asyncio.Lock] = {}
         self._relogin_retries: list[Callable[[], None]] = []
 
     def on_mount(self) -> None:
@@ -56,31 +58,58 @@ class SgBrowserApp(App):
         self.close_grid()
 
     def close_tenant(self, account_id: str) -> None:
+        """Close one tenant session synchronously (shutdown paths)."""
         session = self.tenant_sessions.pop(account_id, None)
         if session is not None:
             session.close()
 
-    def close_grid(self) -> None:
-        """Close all tenant sessions, then log out of the grid. Idempotent."""
-        for account_id in list(self.tenant_sessions):
-            self.close_tenant(account_id)
+    def close_tenant_async(self, account_id: str) -> None:
+        """Detach the session now, delete key / log out in a background thread (UI paths)."""
+        session = self.tenant_sessions.pop(account_id, None)
+        if session is not None:
+            self.run_worker(session.close, thread=True, exit_on_error=False)
+
+    def _detach_grid(self) -> tuple[list[TenantSession], MgmtClient | None]:
+        sessions = list(self.tenant_sessions.values())
+        self.tenant_sessions.clear()
         mgmt, self.grid_mgmt = self.grid_mgmt, None
         self.grid = None
+        return sessions, mgmt
+
+    @staticmethod
+    def _cleanup_grid(sessions: list[TenantSession], mgmt: MgmtClient | None) -> None:
+        for session in sessions:
+            session.close()  # swallows its own errors
         if mgmt is not None:
-            for step in (mgmt.logout, mgmt.close):
-                try:
-                    step()
-                except Exception:  # cleanup must keep going on shutdown paths
-                    pass
+            _discard(mgmt)
+
+    def close_grid(self) -> None:
+        """Close all tenant sessions, then log out of the grid. Idempotent. Synchronous."""
+        self._cleanup_grid(*self._detach_grid())
+
+    def close_grid_async(self) -> None:
+        """Like close_grid, but the network cleanup runs in a background thread."""
+        sessions, mgmt = self._detach_grid()
+        if sessions or mgmt is not None:
+            self.run_worker(
+                lambda: self._cleanup_grid(sessions, mgmt), thread=True, exit_on_error=False
+            )
 
     # -- thread helper -------------------------------------------------------
 
     def call_in_ui(self, fn: Callable, *args) -> None:
-        """Run `fn(*args)` on the UI thread from a thread worker; ignore a vanished app."""
+        """Run `fn(*args)` on the UI thread from a thread worker.
+
+        Silently does nothing only when the app is gone; exceptions raised by `fn` itself
+        propagate to the calling worker (which crashes visibly instead of going stale).
+        """
+        if self.shutting_down or not self.is_running:
+            return
         try:
             self.call_from_thread(fn, *args)
         except Exception:
-            pass
+            if self.is_running and not self.shutting_down:
+                raise
 
     # -- grid re-login after an expired token ----------------------------------
 
@@ -146,16 +175,38 @@ class SgBrowserApp(App):
         (or S3KeyModal when the user may not create keys) -> s3_factory. Returns None when the
         user cancels or setup fails; half-created clients/keys are cleaned up first.
 
-        Must be awaited from an async Textual worker (`run_worker(coro)`), because the modals
+        Concurrency: calls for the same account are serialized, so a second caller gets the
+        session the first one created. The created session is registered in
+        `tenant_sessions`; a caller that no longer needs it (e.g. its screen was left while
+        the login ran) must release it with `close_tenant_async`.
+
+        Must be awaited from an async Textual worker started with `app.run_worker(coro)` (not
+        a screen-owned worker, which is cancelled when the screen is left), because the modals
         are awaited with `push_screen_wait`. Blocking management calls run via
-        `asyncio.to_thread` so the UI stays responsive.
+        `asyncio.to_thread`, shielded so that a cancelled worker still cleans up the client and
+        any temporary key the thread produced.
         """
-        existing = self.tenant_sessions.get(account.id)
-        if existing is not None:
-            return existing
-        grid = self.grid
-        if grid is None:
-            return None
+        lock = self._tenant_locks.setdefault(account.id, asyncio.Lock())
+        async with lock:
+            existing = self.tenant_sessions.get(account.id)
+            if existing is not None:
+                return existing
+            return await self._create_tenant_session(account)
+
+    async def _shielded(self, fn: Callable, *args, orphan: Callable[[asyncio.Future], None]):
+        """Run blocking `fn` in a thread; if we are cancelled meanwhile, hand its result to
+        `orphan` (in a thread) once it finishes, so nothing it created leaks."""
+        task = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            task.add_done_callback(
+                lambda t: threading.Thread(target=orphan, args=(t,), daemon=True).start()
+            )
+            raise
+
+    async def _login_tenant(self, grid: GridConfig, account: Account) -> MgmtClient | None:
+        # Own frame: the password is unreachable as soon as this returns.
         error, username = "", ""
         while True:
             result = await self.push_screen_wait(
@@ -164,19 +215,38 @@ class SgBrowserApp(App):
             if result is None:
                 return None
             username, password = result
+            result = None
             mgmt = self.mgmt_factory(grid.admin_url, grid.verify_tls)
             try:
-                await asyncio.to_thread(mgmt.login, username, password, account.id)
+                await self._shielded(
+                    mgmt.login, username, password, account.id, orphan=lambda t: _discard(mgmt)
+                )
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 await asyncio.to_thread(_discard, mgmt)
                 error = str(exc) if isinstance(exc, ApiError) else f"Unerwarteter Fehler: {exc}"
+                password = ""
                 continue
-            break
-        del password  # never kept beyond the login call
+            return mgmt
+
+    async def _create_tenant_session(self, account: Account) -> TenantSession | None:
+        grid = self.grid
+        if grid is None:
+            return None
+        mgmt = await self._login_tenant(grid, account)
+        if mgmt is None:
+            return None
         key_id: str | None = None
         try:
-            temp = await asyncio.to_thread(
-                try_create_temp_key, mgmt, self.config.settings.temp_key_hours
+
+            def orphan_key(t: asyncio.Future) -> None:
+                if not t.cancelled() and t.exception() is None and t.result() is not None:
+                    _delete_key_quietly(mgmt, t.result()[1])
+                _discard(mgmt)
+
+            temp = await self._shielded(
+                try_create_temp_key, mgmt, self.config.settings.temp_key_hours, orphan=orphan_key
             )
             if temp is not None:
                 creds, key_id = temp
@@ -192,14 +262,17 @@ class SgBrowserApp(App):
                 grid.verify_tls,
                 self.config.settings.delete_workers,
             )
-        except BaseException as exc:
+        except asyncio.CancelledError:
             if key_id is not None:
                 await asyncio.to_thread(_delete_key_quietly, mgmt, key_id)
             await asyncio.to_thread(_discard, mgmt)
-            if isinstance(exc, Exception):
-                self.notify(f"Tenant-Zugriff fehlgeschlagen: {exc}", severity="error")
-                return None
-            raise  # cancellation
+            raise
+        except Exception as exc:
+            if key_id is not None:
+                await asyncio.to_thread(_delete_key_quietly, mgmt, key_id)
+            await asyncio.to_thread(_discard, mgmt)
+            self.notify(f"Tenant-Zugriff fehlgeschlagen: {exc}", severity="error")
+            return None
         session = TenantSession(account.id, mgmt, creds, key_id, s3)
         if self.shutting_down or self.grid is None:
             await asyncio.to_thread(session.close)

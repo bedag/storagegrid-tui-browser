@@ -48,7 +48,7 @@ class BucketsScreen(Screen):
         self._gen += 1
         gen = self._gen
         self.query_one("#buckets-status", Static).update(f"Tenant: {self.account.name} | Lade…")
-        self.run_worker(lambda: self._fetch(gen), thread=True, exit_on_error=False)
+        self.run_worker(lambda: self._fetch(gen), thread=True)
 
     def _fetch(self, gen: int) -> None:
         app = self.app
@@ -99,13 +99,18 @@ class BucketsScreen(Screen):
         if self._opening or self._usage is None or not self._usage.buckets:
             return
         self._opening = True
-        self.run_worker(self._open_bucket(), exit_on_error=False)
+        # App-owned worker: leaving this screen must not cancel a login in flight.
+        self.app.run_worker(self._open_bucket(self.app))
 
-    async def _open_bucket(self) -> None:
+    async def _open_bucket(self, app) -> None:
         try:
-            session = await self.app.ensure_tenant_session(self.account)  # type: ignore[attr-defined]
-            if session is not None:
-                self.app.notify("Objektansicht folgt")  # replaced by ObjectsScreen in Task 9
+            session = await app.ensure_tenant_session(self.account)
+            if session is None:
+                return
+            if not self.is_attached:  # user left while the login ran: release the session
+                app.close_tenant_async(self.account.id)
+                return
+            app.notify("Objektansicht folgt")  # replaced by ObjectsScreen in Task 9
         finally:
             self._opening = False
 
@@ -114,4 +119,4 @@ class BucketsScreen(Screen):
 
     def action_back(self) -> None:
         self.app.pop_screen()
-        self.app.close_tenant(self.account.id)  # type: ignore[attr-defined]
+        self.app.close_tenant_async(self.account.id)  # type: ignore[attr-defined]

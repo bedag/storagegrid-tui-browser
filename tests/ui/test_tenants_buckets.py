@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from datetime import datetime, timezone
 
 from test_app_grids import FakeMgmt, text_of, wait_for
@@ -30,12 +32,12 @@ def usage(data_bytes=0, buckets=()):
 ACCOUNTS = [
     Account("1", "finance", 10 * TB),
     Account("2", "ops", None),
-    Account("3", "finlab", 4 * TB),
+    Account("3", "finlab", int(1.6 * TB)),
 ]
 USAGES = {
     "1": usage(int(7.31 * TB), [BucketUsage("reports", 12, 3000), BucketUsage("logs", 5, 10)]),
     "2": usage(2 * TB),
-    "3": usage(1 * TB),
+    "3": usage(int(1.5 * TB)),
 }
 
 
@@ -65,14 +67,20 @@ class TenantFake(FakeMgmt):
     def __init__(self, login_error=None, key_error=None):
         super().__init__(login_error)
         self.key_error = key_error
+        self.login_gate = threading.Event()
+        self.login_gate.set()
+        self.key_gate = threading.Event()
+        self.key_gate.set()
         self.account_ids: list[str | None] = []
         self.deleted_keys: list[str] = []
 
     def login(self, username, password, account_id=None):
+        self.login_gate.wait(5)
         self.account_ids.append(account_id)
         super().login(username, password)
 
     def create_s3_key(self, expires):
+        self.key_gate.wait(5)
         if self.key_error:
             raise self.key_error
         return S3KeyInfo("key-1", "AKID", "SECRET")
@@ -82,11 +90,14 @@ class TenantFake(FakeMgmt):
 
 
 class Harness:
-    def __init__(self, tmp_path, grid_fake=None, tenant_fakes=None, grid_cfg=None):
+    def __init__(
+        self, tmp_path, grid_fake=None, tenant_fakes=None, grid_cfg=None, s3_error=None
+    ):
         self.grid_fake = grid_fake or GridFake()
         self.tenant_fakes = list(tenant_fakes or [TenantFake()])
         self.mgmt_calls: list[str] = []
         self.s3_calls: list[tuple] = []
+        self.s3_error = s3_error
         grid_cfg = grid_cfg or GridConfig("g1", "https://adm.example", "https://s3.example", True)
         cfg = AppConfig(grids=[grid_cfg], settings=Settings())
         save_config(cfg, tmp_path / "c.toml")
@@ -94,8 +105,14 @@ class Harness:
             cfg,
             tmp_path / "c.toml",
             mgmt_factory=self._mgmt,
-            s3_factory=lambda *args: self.s3_calls.append(args) or object(),
+            s3_factory=self._s3,
         )
+
+    def _s3(self, *args):
+        self.s3_calls.append(args)
+        if self.s3_error:
+            raise self.s3_error
+        return object()
 
     def _mgmt(self, url, verify):
         self.mgmt_calls.append(url)
@@ -179,8 +196,8 @@ async def test_sort_cycle(tmp_path):
         assert names(h) == ["finance", "finlab", "ops"]
         await pilot.press("s")  # Belegt desc
         assert names(h) == ["finance", "ops", "finlab"]
-        await pilot.press("s")  # % desc, unlimited (no %) last
-        assert names(h) == ["finance", "finlab", "ops"]
+        await pilot.press("s")  # % desc (94, 73), unlimited (no %) last
+        assert names(h) == ["finlab", "finance", "ops"]
         await pilot.press("s")  # back to name
         assert names(h) == ["finance", "finlab", "ops"]
         assert "Name ↑" in text_of(h.app.screen.query_one("#tenants-status", Static))
@@ -342,7 +359,7 @@ async def test_leaving_buckets_closes_tenant(tmp_path):
         await tenant_login(pilot)
         await wait_for(pilot, lambda: "1" in h.app.tenant_sessions)
         await pilot.press("escape")
-        await pilot.pause()
+        await wait_for(pilot, lambda: tenant.logged_out and tenant.closed)
         assert isinstance(h.app.screen, TenantsScreen)
         assert h.app.tenant_sessions == {}
         assert tenant.deleted_keys == ["key-1"]
@@ -355,5 +372,90 @@ async def test_back_from_tenants_closes_grid(tmp_path):
     async with h.app.run_test() as pilot:
         await open_tenants(h, pilot)
         await pilot.press("escape")
+        await wait_for(pilot, lambda: h.grid_fake.logged_out and h.grid_fake.closed)
+        assert h.app.grid_mgmt is None
+
+
+async def test_leaving_during_tenant_login_cleans_up(tmp_path):
+    tenant = TenantFake()
+    tenant.login_gate.clear()
+    h = Harness(tmp_path, tenant_fakes=[tenant])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: isinstance(h.app.screen, BucketsScreen))
+        await pilot.press("escape")  # leave while the login call is blocked
         await pilot.pause()
-        assert h.grid_fake.logged_out and h.app.grid_mgmt is None
+        tenant.login_gate.set()
+        await wait_for(pilot, lambda: tenant.logged_out and tenant.closed)
+        assert h.app.tenant_sessions == {}
+        assert tenant.deleted_keys == ["key-1"]
+
+
+async def test_leaving_during_key_creation_deletes_key(tmp_path):
+    tenant = TenantFake()
+    tenant.key_gate.clear()
+    h = Harness(tmp_path, tenant_fakes=[tenant])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: tenant.account_ids == ["1"])
+        await pilot.press("escape")
+        await pilot.pause()
+        tenant.key_gate.set()
+        await wait_for(pilot, lambda: tenant.logged_out and tenant.closed)
+        assert tenant.deleted_keys == ["key-1"]
+        assert h.app.tenant_sessions == {}
+
+
+async def test_quit_during_tenant_login_cleans_up(tmp_path):
+    tenant = TenantFake()
+    tenant.login_gate.clear()
+    h = Harness(tmp_path, tenant_fakes=[tenant])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: isinstance(h.app.screen, BucketsScreen))
+        await pilot.pause()
+    tenant.login_gate.set()  # worker was cancelled by app exit; the thread still finishes
+    for _ in range(100):
+        if tenant.logged_out and tenant.closed:
+            break
+        await asyncio.sleep(0.02)
+    assert tenant.logged_out and tenant.closed
+
+
+async def test_s3_factory_failure_deletes_key_and_discards_client(tmp_path):
+    tenant = TenantFake()
+    h = Harness(tmp_path, tenant_fakes=[tenant], s3_error=RuntimeError("bad endpoint"))
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: tenant.logged_out and tenant.closed)
+        assert tenant.deleted_keys == ["key-1"]
+        assert h.app.tenant_sessions == {}
+        assert any("bad endpoint" in n.message for n in h.app._notifications)
+
+
+async def test_concurrent_ensure_creates_one_session(tmp_path):
+    h = Harness(tmp_path, tenant_fakes=[TenantFake(), TenantFake()])
+    results = []
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        account = ACCOUNTS[0]
+
+        async def ensure():
+            results.append(await h.app.ensure_tenant_session(account))
+
+        h.app.run_worker(ensure())
+        h.app.run_worker(ensure())
+        await pilot.pause()
+        await pilot.press(*"tuser", "enter", *"secret", "enter")
+        await wait_for(pilot, lambda: len(results) == 2)
+        assert results[0] is results[1] is h.app.tenant_sessions["1"]
+        assert len(h.mgmt_calls) == 2  # grid + exactly one tenant client
+        assert len(h.s3_calls) == 1
