@@ -414,3 +414,92 @@ def test_delete_key_versions_reports_errors():
     assert {s.version_id for s in result.skipped} == {"v1", "v2"}
     assert result.bucket_deleted is False
     assert fake.delete_calls[0]["BypassGovernanceRetention"] is True
+
+
+# ------------------------------------------------------------------ pagination markers
+
+
+class MarkerFake:
+    """Lists scripted responses and records the parameters of every listing call."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.list_calls: list[dict] = []
+        self.delete_calls: list[dict] = []
+
+    def list_object_versions(self, **kwargs):
+        self.list_calls.append(kwargs)
+        if len(self.list_calls) > 10:
+            raise AssertionError("endless listing loop")
+        return self.responses.pop(0) if self.responses else {"IsTruncated": False}
+
+    def delete_objects(self, **kwargs):
+        self.delete_calls.append(kwargs)
+        return {}
+
+    def delete_bucket(self, *, Bucket):
+        return {}
+
+
+def _page(*keys, truncated, **markers):
+    resp = {"Versions": [{"Key": k, "VersionId": "null"} for k in keys], "IsTruncated": truncated}
+    resp.update(markers)
+    return resp
+
+
+def test_no_empty_version_id_marker_sent():
+    # Unversioned listings may omit NextVersionIdMarker: sending VersionIdMarker=""
+    # makes botocore emit "version-id-marker=", which S3 rejects (InvalidArgument).
+    fake = MarkerFake([_page("a", truncated=True, NextKeyMarker="a"), _page("b", truncated=False)])
+
+    result = _run(fake, max_passes=1)
+
+    assert result.deleted == 2
+    assert fake.list_calls[1]["KeyMarker"] == "a"
+    assert "VersionIdMarker" not in fake.list_calls[1]
+
+
+def test_version_id_marker_passed_when_present():
+    fake = MarkerFake(
+        [
+            _page("a", truncated=True, NextKeyMarker="a", NextVersionIdMarker="v9"),
+            _page("b", truncated=False),
+        ]
+    )
+
+    _run(fake, max_passes=1)
+
+    assert fake.list_calls[1]["VersionIdMarker"] == "v9"
+
+
+def test_truncated_without_next_key_marker_raises():
+    # Restarting from the top would loop forever when the first page is all skipped.
+    fake = MarkerFake([_page("a", truncated=True)] * 5)
+
+    with pytest.raises(RuntimeError, match="IsTruncated ohne NextKeyMarker"):
+        _run(fake)
+
+
+def test_delete_key_versions_truncated_without_next_key_marker_raises():
+    fake = MarkerFake([_page("k", truncated=True)] * 5)
+
+    with pytest.raises(RuntimeError, match="IsTruncated ohne NextKeyMarker"):
+        delete_key_versions(fake, BUCKET, "k", None, bypass_governance=False)
+
+
+def test_unversioned_multi_page_bucket_real_requests(moto_s3):
+    s3 = moto_s3
+    s3.create_bucket(Bucket=BUCKET)
+    _bulk_put(BUCKET, [f"u/{i:05d}" for i in range(1500)])
+    urls: list[str] = []
+    s3.meta.events.register(
+        "before-send.s3.ListObjectVersions", lambda request, **kw: urls.append(request.url)
+    )
+
+    result = _run(s3)
+
+    assert result.deleted == 1500
+    assert result.bucket_deleted is True
+    assert len(urls) >= 2  # really paginated
+    assert not any("version-id-marker=&" in u or u.endswith("version-id-marker=") for u in urls)
+    assert _bucket_gone(s3)

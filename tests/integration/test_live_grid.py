@@ -95,6 +95,29 @@ def test_delete_versioned_bucket_end_to_end(tenant_session, make_bucket):
     assert _bucket_gone(s3, bucket)
 
 
+def test_delete_unversioned_multi_page_bucket_end_to_end(tenant_session, make_bucket):
+    # Unversioned listings page with VersionId "null"; pagination must not send an
+    # empty version-id-marker (InvalidArgument) nor restart from the top.
+    s3 = tenant_session.s3
+    bucket = make_bucket(versioning=False)
+    keys = [f"obj-{i:05d}" for i in range(1500)]
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        list(pool.map(lambda k: s3.put_object(Bucket=bucket, Key=k, Body=b"x"), keys))
+
+    result = delete_bucket(
+        s3,
+        bucket,
+        workers=16,
+        bypass_governance=False,
+        cancel=threading.Event(),
+        on_progress=lambda p: None,
+    )
+    assert result.bucket_deleted, result
+    assert not result.skipped
+    assert result.deleted == 1500
+    assert _bucket_gone(s3, bucket)
+
+
 def test_object_lock_governance_skip_and_bypass(tenant_session, make_bucket):
     s3 = tenant_session.s3
     bucket = make_bucket(object_lock=True)  # skips if the grid has no Object Lock

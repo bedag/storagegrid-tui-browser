@@ -13,7 +13,7 @@ from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Static
 
 from sgbrowser.credentials import TenantSession
-from sgbrowser.deleter import DeleteResult, delete_key_versions
+from sgbrowser.deleter import DeleteResult, advance_version_markers, delete_key_versions
 from sgbrowser.objects import (
     BucketLockConfig,
     ObjectPage,
@@ -285,8 +285,7 @@ class ObjectsScreen(Screen):
                 count += sum(1 for v in items if v["Key"] == entry.key)
                 if not resp.get("IsTruncated"):
                     break
-                params["KeyMarker"] = resp.get("NextKeyMarker", "")
-                params["VersionIdMarker"] = resp.get("NextVersionIdMarker", "")
+                advance_version_markers(params, resp)
         except Exception:
             count = None  # the dialog then says "alle Versionen"
         self.app.call_in_ui(self._confirm, entry, count, True)  # type: ignore[attr-defined]

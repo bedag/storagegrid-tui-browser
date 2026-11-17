@@ -53,6 +53,25 @@ class DeleteResult:
 # --------------------------------------------------------------------- helpers
 
 
+def advance_version_markers(params: dict, resp: dict) -> None:
+    """Point ``params`` at the page after the truncated ListObjectVersions ``resp``.
+
+    Markers are only sent when the response carries them: an empty
+    ``VersionIdMarker`` is sent by botocore as ``version-id-marker=``, which S3
+    rejects. A truncated response without ``NextKeyMarker`` cannot be continued;
+    restarting from the top would loop forever, so it raises.
+    """
+    key_marker = resp.get("NextKeyMarker")
+    if not key_marker:
+        raise RuntimeError("IsTruncated ohne NextKeyMarker")
+    params["KeyMarker"] = key_marker
+    version_marker = resp.get("NextVersionIdMarker")
+    if version_marker:
+        params["VersionIdMarker"] = version_marker
+    else:
+        params.pop("VersionIdMarker", None)
+
+
 def _iter_version_pages(s3: S3Client, bucket: str, prefix: str | None = None) -> Iterator[list[ObjectRef]]:
     """Yield one list of (key, version_id) per ListObjectVersions page
     (versions + delete markers, at most 1000 entries).
@@ -76,8 +95,7 @@ def _iter_version_pages(s3: S3Client, bucket: str, prefix: str | None = None) ->
             yield refs
             return
         pending = refs
-        params["KeyMarker"] = resp.get("NextKeyMarker", "")
-        params["VersionIdMarker"] = resp.get("NextVersionIdMarker", "")
+        advance_version_markers(params, resp)
 
 
 def _error_code(exc: BaseException) -> tuple[str, str]:
