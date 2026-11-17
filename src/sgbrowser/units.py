@@ -19,7 +19,8 @@ def format_bytes(n: int | None) -> str:
     unit = _UNITS[0]
     for unit in _UNITS:
         value /= 1000
-        if value < 1000 or unit == _UNITS[-1]:
+        # Compare the value as displayed: 999.999 KB must become "1.00 MB", not "1000.00 KB".
+        if round(value, 2) < 1000 or unit == _UNITS[-1]:
             break
     return f"{value:.2f} {unit}"
 

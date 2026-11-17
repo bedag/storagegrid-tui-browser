@@ -16,3 +16,11 @@ def test_format_percent():
     assert format_percent(5, None) == "–"
     assert format_percent(5, 0) == "–"
     assert format_percent(12_000, 10_000) == "120%"
+
+
+def test_format_bytes_rounds_before_choosing_unit():
+    # 999.999 KB would print as "1000.00 KB": round first, then promote.
+    assert format_bytes(999_999) == "1.00 MB"
+    assert format_bytes(999_994) == "999.99 KB"
+    assert format_bytes(999_999_000) == "1.00 GB"
+    assert format_bytes(999_999_999_999_999_999) == "1000.00 PB"

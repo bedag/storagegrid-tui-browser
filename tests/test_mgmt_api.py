@@ -45,6 +45,17 @@ def test_check_version_missing_v4():
         make(lambda r: ok([2, 3])).check_api_version()
 
 
+@pytest.mark.parametrize("versions", [[4], ["4"], [4.0], ["3", "4"]])
+def test_check_version_accepts_number_or_string(versions):
+    make(lambda r: ok(versions)).check_api_version()
+
+
+@pytest.mark.parametrize("versions", [["3"], ["4.1"], [True], [None], ["x"], {"4": 1}])
+def test_check_version_rejects_other_values(versions):
+    with pytest.raises(UnsupportedApiError):
+        make(lambda r: ok(versions)).check_api_version()
+
+
 def test_login_grid_sets_bearer():
     seen = []
 

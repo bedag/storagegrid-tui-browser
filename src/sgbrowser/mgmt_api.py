@@ -96,6 +96,20 @@ def _parse_time(value: str | None) -> datetime | None:
     return dt
 
 
+def _is_v4(value: object) -> bool:
+    """True for API version 4 as the server may spell it: 4, 4.0 or "4"."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value == 4
+    if isinstance(value, str):
+        try:
+            return float(value) == 4
+        except ValueError:
+            return False
+    return False
+
+
 class MgmtClient:
     def __init__(
         self,
@@ -154,7 +168,7 @@ class MgmtClient:
 
     def check_api_version(self) -> None:
         data = self._request("GET", "/api/versions", auth=False)
-        if not isinstance(data, list) or 4 not in data:
+        if not isinstance(data, list) or not any(_is_v4(v) for v in data):
             raise UnsupportedApiError(None, "Management-API v4 wird vom Server nicht unterstützt")
 
     def login(self, username: str, password: str, account_id: str | None = None) -> None:

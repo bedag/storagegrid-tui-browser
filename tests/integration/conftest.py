@@ -20,6 +20,7 @@ from sgbrowser.mgmt_api import MgmtClient
 
 TEST_TENANT_PREFIX = "sgbrowser-test"
 BUCKET_PREFIX = "sgbrowser-test-"
+_GONE_CODES = ("NoSuchBucket", "404", "NotFound")
 REQUIRED_VARS = (
     "SGB_IT_ADMIN_URL",
     "SGB_IT_S3_URL",
@@ -135,10 +136,11 @@ def make_bucket(tenant_session: TenantSession, request):
 
     def cleanup() -> None:
         s3 = tenant_session.s3
+        left_over: list[str] = []
         for name in created:
             assert name.startswith(BUCKET_PREFIX)
             try:
-                delete_bucket(
+                result = delete_bucket(
                     s3,
                     name,
                     workers=16,
@@ -146,8 +148,17 @@ def make_bucket(tenant_session: TenantSession, request):
                     cancel=threading.Event(),
                     on_progress=lambda p: None,
                 )
-            except ClientError:
-                pass  # already gone (e.g. deleted by the test itself)
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in _GONE_CODES:
+                    continue  # already gone (e.g. deleted by the test itself)
+                left_over.append(f"{name}: {exc}")
+                continue
+            if not result.bucket_deleted:
+                left_over.append(
+                    f"{name}: {len(result.skipped)} übersprungen, Fehler {result.bucket_error}"
+                )
+        if left_over:
+            pytest.fail("Test-Buckets nicht aufgeräumt: " + "; ".join(left_over))
 
     request.addfinalizer(cleanup)
     return factory
