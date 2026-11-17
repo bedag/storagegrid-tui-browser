@@ -27,7 +27,12 @@ from textual.widgets import (
 from sgbrowser.credentials import TenantSession
 from sgbrowser.deleter import DeleteProgress, DeleteResult, delete_bucket
 from sgbrowser.mgmt_api import BucketUsage
-from sgbrowser.objects import BucketLockConfig, get_bucket_lock_config, get_versioning_status
+from sgbrowser.objects import (
+    BucketLockConfig,
+    get_bucket_lock_config,
+    get_versioning_status,
+    lock_config_text,
+)
 from sgbrowser.ui.modals import ConfirmModal
 from sgbrowser.ui.widgets import TlsWarning
 from sgbrowser.units import format_bytes
@@ -50,23 +55,6 @@ def _err(exc: Exception) -> str:
         message = err.get("Message")
         return f"{code}: {message}" if message else code
     return f"{type(exc).__name__}: {exc}"
-
-
-def _lock_text(cfg: BucketLockConfig | None) -> str:
-    if cfg is None:
-        return "?"
-    if not cfg.enabled:
-        return "aus"
-    text = "an"
-    if cfg.default_mode:
-        if cfg.default_days:
-            period = f" {cfg.default_days}d"
-        elif cfg.default_years:
-            period = f" {cfg.default_years}y"
-        else:
-            period = ""
-        text += f" (Default {cfg.default_mode}{period})"
-    return text
 
 
 def _duration(seconds: float) -> str:
@@ -193,7 +181,7 @@ class DeleteBucketScreen(Screen):
             versioning = "…"
         else:
             versioning = self._versioning or "?"
-        lock = "…" if self._lock_cfg is _LOADING else _lock_text(self._lock_cfg)  # type: ignore[arg-type]
+        lock = "…" if self._lock_cfg is _LOADING else lock_config_text(self._lock_cfg)  # type: ignore[arg-type]
         lines = [
             f"Bucket: {self.bucket}",
             f"Objekte (ca.): {self.usage.object_count}",

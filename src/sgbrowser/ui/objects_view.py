@@ -22,6 +22,7 @@ from sgbrowser.objects import (
     fetch_lock_info,
     get_bucket_lock_config,
     list_page,
+    lock_config_text,
 )
 from sgbrowser.ui.modals import ChoiceModal, ConfirmModal, TextPromptModal
 from sgbrowser.ui.widgets import TlsWarning
@@ -98,16 +99,7 @@ class ObjectsScreen(Screen):
     # -- status ------------------------------------------------------------
 
     def _update_status(self, state: _State, loading: bool = False) -> None:
-        cfg = self._lock_cfg
-        if cfg is None:
-            lock = "?"
-        elif not cfg.enabled:
-            lock = "aus"
-        else:
-            lock = "an"
-            if cfg.default_mode:
-                period = f"{cfg.default_days}d" if cfg.default_days else f"{cfg.default_years}y"
-                lock += f" (Default {cfg.default_mode} {period})"
+        lock = lock_config_text(self._lock_cfg)
         text = (
             f"Bucket: {self.bucket} | Präfix: /{state.prefix} | Object-Lock: {lock}"
             f" | Seite {len(state.stack) + 1}"

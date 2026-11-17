@@ -191,3 +191,14 @@ def test_fetch_lock_info_propagates_unexpected_errors():
         client = _FailingClient(code)
         client.get_object_legal_hold = lambda **kw: {"LegalHold": {"Status": "OFF"}}
         assert fetch_lock_info(client, "bkt", [row])[0].legal_hold is False
+
+
+def test_lock_config_text():
+    from sgbrowser.objects import BucketLockConfig, lock_config_text
+
+    assert lock_config_text(None) == "?"
+    assert lock_config_text(BucketLockConfig(False, None, None, None)) == "aus"
+    assert lock_config_text(BucketLockConfig(True, None, None, None)) == "an"
+    assert lock_config_text(BucketLockConfig(True, "GOVERNANCE", None, None)) == "an (Default GOVERNANCE)"
+    assert lock_config_text(BucketLockConfig(True, "GOVERNANCE", 30, None)) == "an (Default GOVERNANCE 30d)"
+    assert lock_config_text(BucketLockConfig(True, "COMPLIANCE", None, 2)) == "an (Default COMPLIANCE 2y)"

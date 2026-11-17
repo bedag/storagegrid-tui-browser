@@ -19,7 +19,7 @@ from sgbrowser.deleter import DeleteProgress
 from sgbrowser.mgmt_api import BucketUsage
 from sgbrowser.objects import BucketLockConfig
 from sgbrowser.ui.buckets import BucketsScreen
-from sgbrowser.ui.delete_bucket import DeleteBucketScreen, _lock_text
+from sgbrowser.ui.delete_bucket import DeleteBucketScreen
 from sgbrowser.ui.modals import ConfirmModal
 
 BUCKET = "mybucket"
@@ -305,12 +305,6 @@ async def test_older_progress_snapshot_is_ignored(tmp_path):
         await asyncio.to_thread(screen._on_progress, app, DeleteProgress(20, 20, 0, 1.0))
         await asyncio.to_thread(screen._on_progress, app, DeleteProgress(10, 10, 0, 0.5))  # late
         assert screen._progress.deleted == 20
-
-
-def test_lock_text_without_retention_period():
-    assert _lock_text(BucketLockConfig(True, "GOVERNANCE", None, None)) == "an (Default GOVERNANCE)"
-    assert _lock_text(BucketLockConfig(True, None, None, None)) == "an"
-    assert _lock_text(None) == "?"
 
 
 async def test_without_governance_bypass_flag_not_sent(tmp_path):

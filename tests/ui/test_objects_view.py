@@ -410,3 +410,19 @@ async def test_no_tls_warning_on_objects_screen_when_verifying(s3, tmp_path):
     async with app.run_test() as pilot:
         screen = await open_screen(app, pilot, s3)
         assert not screen.query_one("#tls-warning", Static).display
+
+
+async def test_status_lock_text_without_retention_period(s3, tmp_path):
+    from sgbrowser.objects import BucketLockConfig
+
+    put(s3, "doc")
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        screen._lock_cfg = BucketLockConfig(True, "GOVERNANCE", None, None)
+        screen._update_status(screen._state)
+        assert "Object-Lock: an (Default GOVERNANCE) |" in status(screen)
+        assert "None" not in status(screen)
+        screen._lock_cfg = BucketLockConfig(True, "COMPLIANCE", None, 2)
+        screen._update_status(screen._state)
+        assert "Object-Lock: an (Default COMPLIANCE 2y) |" in status(screen)

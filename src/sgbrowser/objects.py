@@ -52,6 +52,24 @@ class BucketLockConfig:
     default_years: int | None
 
 
+def lock_config_text(cfg: BucketLockConfig | None) -> str:
+    """Short status text for a bucket's Object Lock configuration (None = unknown)."""
+    if cfg is None:
+        return "?"
+    if not cfg.enabled:
+        return "aus"
+    text = "an"
+    if cfg.default_mode:
+        if cfg.default_days:
+            period = f" {cfg.default_days}d"
+        elif cfg.default_years:
+            period = f" {cfg.default_years}y"
+        else:
+            period = ""
+        text += f" (Default {cfg.default_mode}{period})"
+    return text
+
+
 def _error_code(exc: ClientError) -> str:
     return exc.response.get("Error", {}).get("Code", "")
 
