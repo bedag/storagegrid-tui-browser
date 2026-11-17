@@ -160,6 +160,11 @@ def delete_bucket(
     (``workers * 2``). Objects that could not be deleted are skipped (and not
     re-sent in later passes); the bucket is only deleted when nothing was
     skipped and the run was not cancelled.
+
+    ``on_progress`` is called from the worker threads, outside the engine's lock,
+    once per finished batch. Calls may therefore overlap and arrive out of order;
+    consumers must keep the snapshot with the largest ``deleted + errors`` and
+    ignore older ones. Exceptions from the callback are logged and ignored.
     """
     started = time.monotonic()
     lock = threading.Lock()

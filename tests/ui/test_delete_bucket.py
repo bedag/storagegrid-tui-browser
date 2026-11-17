@@ -17,7 +17,6 @@ from textual.widgets import Button, Checkbox, DataTable, Input, ProgressBar, Sta
 from sgbrowser.credentials import S3Credentials, TenantSession
 from sgbrowser.deleter import DeleteProgress
 from sgbrowser.mgmt_api import BucketUsage
-from sgbrowser.objects import BucketLockConfig
 from sgbrowser.ui.buckets import BucketsScreen
 from sgbrowser.ui.delete_bucket import DeleteBucketScreen
 from sgbrowser.ui.modals import ConfirmModal
@@ -528,3 +527,24 @@ async def test_tls_warning_shown_on_delete_screen(tmp_path):
         warning = screen.query_one("#tls-warning", Static)
         assert "TLS-Prüfung deaktiviert" in text_of(warning)
         assert warning.display
+
+
+def test_network_errors_count_as_transient():
+    from botocore.exceptions import (
+        ConnectionClosedError,
+        ConnectTimeoutError,
+        EndpointConnectionError,
+        ReadTimeoutError,
+    )
+
+    from sgbrowser.deleter import _error_code
+    from sgbrowser.ui.delete_bucket import TRANSIENT_CODES
+
+    for exc in (
+        EndpointConnectionError(endpoint_url="https://s3"),
+        ReadTimeoutError(endpoint_url="https://s3"),
+        ConnectionClosedError(endpoint_url="https://s3"),
+        ConnectTimeoutError(endpoint_url="https://s3"),
+    ):
+        # A failed DeleteObjects batch is recorded under the exception's class name.
+        assert _error_code(exc)[0] in TRANSIENT_CODES, type(exc).__name__

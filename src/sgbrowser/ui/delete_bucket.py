@@ -39,9 +39,21 @@ from sgbrowser.units import format_bytes
 
 SKIPPED_ROWS_MAX = 1000
 UI_UPDATE_INTERVAL_S = 0.1  # at most ~10 progress renders per second
-# Codes after which simply running the delete again is likely to succeed.
+# Codes after which simply running the delete again is likely to succeed. Network failures
+# of a whole batch are recorded under the botocore exception's class name.
 TRANSIENT_CODES = frozenset(
-    {"SlowDown", "InternalError", "ServiceUnavailable", "RequestTimeout", "503", "500"}
+    {
+        "SlowDown",
+        "InternalError",
+        "ServiceUnavailable",
+        "RequestTimeout",
+        "503",
+        "500",
+        "EndpointConnectionError",
+        "ReadTimeoutError",
+        "ConnectionClosedError",
+        "ConnectTimeoutError",
+    }
 )
 GOVERNANCE_LABEL = "Governance-Retention umgehen"
 CANCELLING_TEXT = "Breche ab, laufende Batches werden fertig gestellt…"
