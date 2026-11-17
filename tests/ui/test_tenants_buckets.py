@@ -270,7 +270,7 @@ async def test_tenant_session_temp_key_path(tmp_path):
         assert tenant.account_ids == ["1"]
         assert not any(isinstance(s, S3KeyModal) for s in h.app.screen_stack)
         assert h.s3_calls[0][1].access_key == "AKID"
-        assert isinstance(h.app.screen, ObjectsScreen)
+        await wait_for(pilot, lambda: isinstance(h.app.screen, ObjectsScreen))
 
 
 async def test_tenant_session_manual_key_fallback(tmp_path):

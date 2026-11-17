@@ -43,13 +43,16 @@ def _fmt_time(dt: datetime | None) -> str:
     return dt.astimezone().strftime("%Y-%m-%d %H:%M") if dt else ""
 
 
-def _lock_text(row: VersionRow) -> str:
+def _lock_text(row: VersionRow, known: bool) -> str:
+    """`known`: lock info of this row is reliable (fetched, or bucket without Object-Lock)."""
+    if not known:
+        return "Sperrstatus unbekannt"
     parts = []
     if row.lock_mode:
         parts.append(f"Lock {row.lock_mode} bis {_fmt_time(row.retain_until)}")
     if row.legal_hold:
         parts.append("Legal Hold")
-    return ", ".join(parts) if parts else "keine Sperre bekannt"
+    return ", ".join(parts) if parts else "keine Sperre"
 
 
 class ObjectsScreen(Screen):
@@ -71,6 +74,7 @@ class ObjectsScreen(Screen):
         self._next: PageCursor | None = None
         self._lock_cfg: BucketLockConfig | None = None
         self._entries: list[str | VersionRow] = []  # folder name or version row
+        self._enriched: set[tuple[str, str]] = set()  # rows whose lock info was fetched
         self._gen = 0
 
     def compose(self) -> ComposeResult:
@@ -115,7 +119,7 @@ class ObjectsScreen(Screen):
         if refresh_lock:
             self._lock_cfg = None
         self._update_status(target, loading=True)
-        cfg = self._lock_cfg
+        cfg = self._lock_cfg  # None = not loaded or unknown: fetched again
         page_size = self.app.config.settings.page_size  # type: ignore[attr-defined]
         self.run_worker(lambda: self._fetch(gen, target, cfg, page_size), thread=True)
 
@@ -128,14 +132,17 @@ class ObjectsScreen(Screen):
             if cfg is None:
                 try:
                     cfg = get_bucket_lock_config(s3, self.bucket)
-                except Exception:
-                    cfg = BucketLockConfig(False, None, None, None)  # unknown: no lock columns
+                except Exception as exc:
+                    # Unknown, NOT "no lock": keep cfg None and report it.
+                    app.call_in_ui(  # type: ignore[attr-defined]
+                        self._notify_error, f"Object-Lock-Status unbekannt: {_err(exc)}"
+                    )
             page = list_page(s3, self.bucket, target.prefix, target.cursor, page_size)
         except Exception as exc:
             app.call_in_ui(self._load_failed, gen, _err(exc))  # type: ignore[attr-defined]
             return
         app.call_in_ui(self._loaded, gen, target, cfg, page)  # type: ignore[attr-defined]
-        if not cfg.enabled or not page.rows:
+        if (cfg is not None and not cfg.enabled) or not page.rows:
             return
         try:
             rows = fetch_lock_info(s3, self.bucket, page.rows)
@@ -152,10 +159,14 @@ class ObjectsScreen(Screen):
     def _notify_error(self, message: str) -> None:
         self.app.notify(message, severity="error")
 
-    def _loaded(self, gen: int, target: _State, cfg: BucketLockConfig, page: ObjectPage) -> None:
+    def _loaded(
+        self, gen: int, target: _State, cfg: BucketLockConfig | None, page: ObjectPage
+    ) -> None:
         if gen != self._gen or not self.is_attached:
             return
+        moved = target != self._state
         self._state = target
+        self._enriched = set()
         self._lock_cfg = cfg
         self._next = page.next_cursor
         folders = page.folders if not target.stack else []  # folders only on page 1
@@ -163,18 +174,19 @@ class ObjectsScreen(Screen):
         self._entries = [f[len(prefix) :] if f.startswith(prefix) else f for f in folders]
         self._entries += page.rows
         self._update_status(target)
-        self._fill_table()
+        self._fill_table(reset_cursor=moved)
 
     def _locks_loaded(self, gen: int, rows: list[VersionRow]) -> None:
         if gen != self._gen or not self.is_attached:
             return
+        self._enriched = {(r.key, r.version_id) for r in rows}
         it = iter(rows)
         self._entries = [next(it) if isinstance(e, VersionRow) else e for e in self._entries]
         self._fill_table()
 
-    def _fill_table(self) -> None:
+    def _fill_table(self, reset_cursor: bool = False) -> None:
         table = self.query_one(DataTable)
-        keep = table.cursor_row
+        keep = 0 if reset_cursor else table.cursor_row
         table.clear()
         prefix = self._state.prefix
         for i, e in enumerate(self._entries):
@@ -278,8 +290,22 @@ class ObjectsScreen(Screen):
     def _confirm(self, entry: VersionRow, count: int | None, all_versions: bool) -> None:
         if not self.is_attached:
             return
+        # Lock data may have arrived while the dialogs were open: use the current row state.
+        current = next(
+            (
+                e
+                for e in self._entries
+                if isinstance(e, VersionRow)
+                and (e.key, e.version_id) == (entry.key, entry.version_id)
+            ),
+            entry,
+        )
+        cfg = self._lock_cfg
+        known = (current.key, current.version_id) in self._enriched or (
+            cfg is not None and not cfg.enabled
+        )
         what = "alle Versionen" if count is None else f"{count} Version(en)"
-        text = f"Löschen?\nKey: {entry.key}\nBetrifft: {what}\nSperre (gewählte Zeile): {_lock_text(entry)}"
+        text = f"Löschen?\nKey: {entry.key}\nBetrifft: {what}\nSperre (gewählte Zeile): {_lock_text(current, known)}"
         if not all_versions:
             text += f"\nVersion-ID: {entry.version_id}"
 

@@ -188,6 +188,8 @@ async def test_delete_single_version_requires_confirm(s3, tmp_path):
     put(s3, "doc", b"v1")
     put(s3, "doc", b"v2")
     assert len(versions(s3)) == 2
+    latest_id = next(v["VersionId"] for v in versions(s3) if v["IsLatest"])
+    older_id = next(v["VersionId"] for v in versions(s3) if not v["IsLatest"])
     app, _, _ = make_app(tmp_path)
     async with app.run_test() as pilot:
         screen = await open_screen(app, pilot, s3)
@@ -198,6 +200,7 @@ async def test_delete_single_version_requires_confirm(s3, tmp_path):
         await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
         confirm_text = text_of(app.screen.query_one("#confirm-text", Static))
         assert "doc" in confirm_text and "1 Version" in confirm_text
+        assert latest_id in confirm_text
         await pilot.press("n")
         await wait_for(pilot, lambda: app.screen is screen)
         await pilot.pause()
@@ -206,6 +209,7 @@ async def test_delete_single_version_requires_confirm(s3, tmp_path):
         await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
         await pilot.press("y")
         await wait_for(pilot, lambda: len(versions(s3)) == 1)
+        assert versions(s3)[0]["VersionId"] == older_id  # the selected latest one is gone
         await wait_for(pilot, lambda: len(table_rows(screen)) == 1)
 
 
@@ -249,3 +253,56 @@ async def test_list_error_notifies_and_does_not_crash(tmp_path):
         await wait_for(pilot, lambda: any("AccessDenied" in n.message for n in app._notifications))
         await pilot.press("escape")
         await wait_for(pilot, lambda: not isinstance(app.screen, ObjectsScreen))
+
+
+async def test_confirm_enter_means_no_and_choice_escape_cancels(s3, tmp_path):
+    put(s3, "doc")
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        await pilot.press("x")
+        await wait_for(pilot, lambda: isinstance(app.screen, ChoiceModal))
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: app.screen is screen)
+        await pilot.press("x", "v")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: app.screen is screen)
+        await pilot.pause()
+        assert len(versions(s3)) == 1
+
+
+async def test_lock_config_failure_shows_unknown(s3, tmp_path):
+    put(s3, "doc")
+
+    class NoLockConfig:
+        def __init__(self, client):
+            self._client = client
+
+        def __getattr__(self, name):
+            return getattr(self._client, name)
+
+        def get_object_lock_configuration(self, **kw):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "m"}}, "x")
+
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, NoLockConfig(s3))
+        assert "Object-Lock: ?" in status(screen)
+        assert any("AccessDenied" in n.message for n in app._notifications)
+        await pilot.press("x", "v")  # fetch of per-row lock info failed too (moto: no retention)
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        assert "Sperrstatus unbekannt" in text_of(app.screen.query_one("#confirm-text", Static))
+
+
+async def test_cursor_resets_after_page_change(s3, tmp_path):
+    for i in range(150):
+        put(s3, f"k{i:03d}")
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        await pilot.press("down", "down", "down")
+        assert screen.query_one(DataTable).cursor_row == 3
+        await pilot.press("pagedown")
+        await wait_for(pilot, lambda: "Seite 2" in status(screen) and "Lade" not in status(screen))
+        assert screen.query_one(DataTable).cursor_row == 0
