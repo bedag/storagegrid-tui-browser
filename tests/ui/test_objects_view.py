@@ -253,6 +253,7 @@ async def test_list_error_notifies_and_does_not_crash(tmp_path):
     app, _, _ = make_app(tmp_path)
     async with app.run_test() as pilot:
         await pilot.pause()
+        app.grid = grid()
         app.push_screen(ObjectsScreen(session_for(Broken()), BUCKET))
         await wait_for(pilot, lambda: any("AccessDenied" in n.message for n in app._notifications))
         await pilot.press("escape")
@@ -387,3 +388,25 @@ async def test_skipped_markup_keys_notify_without_crash(s3, tmp_path):
         assert len(mine) == 2
         # Toast.render() parses the message as markup unless markup=False: "x[/b]" raises.
         assert all(not n.markup for n in mine)
+
+
+# -- TLS warning (spec 7.1) ----------------------------------------------------------
+
+
+async def test_tls_warning_shown_on_objects_screen(s3, tmp_path):
+    put(s3, "doc")
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        app.grid = grid(verify=False)
+        screen = await open_screen(app, pilot, s3)
+        warning = screen.query_one("#tls-warning", Static)
+        assert "TLS-Prüfung deaktiviert" in text_of(warning)
+        assert warning.display
+
+
+async def test_no_tls_warning_on_objects_screen_when_verifying(s3, tmp_path):
+    put(s3, "doc")
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        assert not screen.query_one("#tls-warning", Static).display

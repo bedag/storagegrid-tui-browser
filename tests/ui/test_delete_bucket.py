@@ -145,9 +145,9 @@ def delete_button(screen):
     return screen.query_one("#delete-button", Button)
 
 
-async def open_delete(app, pilot, s3, count=300, size=3000, workers=4):
+async def open_delete(app, pilot, s3, count=300, size=3000, workers=4, verify=True):
     await pilot.pause()
-    app.grid = grid()
+    app.grid = grid(verify=verify)
     app.push_screen(DeleteBucketScreen(session_for(s3), BucketUsage(BUCKET, count, size), CALC, workers))
     await wait_for(pilot, lambda: isinstance(app.screen, DeleteBucketScreen))
     screen = app.screen
@@ -524,3 +524,13 @@ async def test_skipped_markup_keys_listed_raw(tmp_path):
             ["[red]a[/red]-keep", "v-[red]a[/red]-keep", "AccessDenied"],
             ["x[/b]", "v-x[/b]", "AccessDenied"],
         ]
+
+
+async def test_tls_warning_shown_on_delete_screen(tmp_path):
+    fake = FakeS3(n_keys=0)
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_delete(app, pilot, fake, count=0, verify=False)
+        warning = screen.query_one("#tls-warning", Static)
+        assert "TLS-Prüfung deaktiviert" in text_of(warning)
+        assert warning.display

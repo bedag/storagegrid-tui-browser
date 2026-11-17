@@ -24,6 +24,7 @@ from sgbrowser.objects import (
     list_page,
 )
 from sgbrowser.ui.modals import ChoiceModal, ConfirmModal, TextPromptModal
+from sgbrowser.ui.widgets import TlsWarning
 from sgbrowser.units import format_bytes
 
 
@@ -80,6 +81,7 @@ class ObjectsScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header()
+        yield TlsWarning(self.app.grid.verify_tls)  # type: ignore[attr-defined]
         yield Static("", id="objects-status", markup=False)
         yield DataTable(id="objects-table", cursor_type="row", zebra_stripes=True)
         yield Footer()
