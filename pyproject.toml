@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sgbrowser"
+version = "0.1.0"
+description = "Terminal UI for browsing NetApp StorageGRID tenants, buckets and objects"
+requires-python = ">=3.14"
+# Compatible pins (tested minor series); exact versions: requirements.lock.
+dependencies = [
+    "textual==8.2.*",
+    "boto3==1.44.*",
+    "httpx==0.28.*",
+    "tomli-w==1.2.*",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio", "moto[s3]"]
+
+[project.scripts]
+sgbrowser = "sgbrowser.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sgbrowser"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["integration", "slow"]
+addopts = "-m 'not integration and not slow'"
+testpaths = ["tests"]
