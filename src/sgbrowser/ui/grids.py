@@ -57,8 +57,17 @@ class GridsScreen(Screen):
         row = self.query_one(DataTable).cursor_row
         return self._grids[row] if 0 <= row < len(self._grids) else None
 
-    def _save(self) -> None:
-        save_config(self.app.config, self.app.config_path)  # type: ignore[attr-defined]
+    def _commit(self, before: list[GridConfig], select: str | None = None) -> None:
+        """Persist the already-changed grid list; on failure restore ``before``."""
+        try:
+            save_config(self.app.config, self.app.config_path)  # type: ignore[attr-defined]
+        except Exception as exc:  # OSError, or a value TOML cannot encode
+            self._grids[:] = before
+            select = None
+            self.app.notify(
+                f"Konfiguration nicht gespeichert: {exc}", severity="error", markup=False
+            )
+        self._refresh_table(select=select)
 
     # -- add / edit / delete ----------------------------------------------
 
@@ -68,9 +77,9 @@ class GridsScreen(Screen):
         def done(result: GridConfig | None) -> None:
             if result is None:
                 return
+            before = list(self._grids)
             self._grids.append(result)
-            self._save()
-            self._refresh_table(select=result.name)
+            self._commit(before, select=result.name)
 
         self.app.push_screen(GridFormModal(None, names), done)
 
@@ -83,9 +92,9 @@ class GridsScreen(Screen):
         def done(result: GridConfig | None) -> None:
             if result is None:
                 return
+            before = list(self._grids)
             self._grids[self._grids.index(grid)] = result
-            self._save()
-            self._refresh_table(select=result.name)
+            self._commit(before, select=result.name)
 
         self.app.push_screen(GridFormModal(grid, names), done)
 
@@ -97,9 +106,9 @@ class GridsScreen(Screen):
         def done(confirmed: bool | None) -> None:
             if not confirmed:
                 return
+            before = list(self._grids)
             self._grids.remove(grid)
-            self._save()
-            self._refresh_table()
+            self._commit(before)
 
         self.app.push_screen(ConfirmModal(f"Grid {grid.name!r} wirklich löschen?"), done)
 

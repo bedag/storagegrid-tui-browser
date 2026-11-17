@@ -7,7 +7,7 @@ from sgbrowser.config import AppConfig, GridConfig, Settings, load_config, save_
 from sgbrowser.mgmt_api import AuthError
 from sgbrowser.ui.app import SgBrowserApp
 from sgbrowser.ui.grids import GridsScreen
-from sgbrowser.ui.modals import LoginModal
+from sgbrowser.ui.modals import ConfirmModal, LoginModal
 from sgbrowser.ui.tenants import TenantsScreen
 
 
@@ -227,3 +227,57 @@ async def test_grid_name_with_markup_shown_raw(tmp_path):
         assert text_of(app.screen.query_one("#login-title", Static)) == "Login: g[/b]"
         await pilot.pause()
         assert app.is_running
+
+
+def _unwritable(app, tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    app.config_path = blocker / "config.toml"  # mkdir of the parent fails
+
+
+def _save_errors(app):
+    return [n for n in app._notifications if "nicht gespeichert" in n.message]
+
+
+async def test_add_grid_save_failure_rolls_back(tmp_path):
+    app, _, _ = make_app(tmp_path, [grid("a")])
+    _unwritable(app, tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("a")
+        await pilot.pause()
+        await pilot.press(*"new[/b]", "enter")
+        await pilot.press(*"https://adm.example", "enter")
+        await pilot.press(*"https://s3.example", "enter")
+        await wait_for(pilot, lambda: bool(_save_errors(app)))
+        assert isinstance(app.screen, GridsScreen)
+        assert [g.name for g in app.config.grids] == ["a"]
+        assert app.screen.query_one(DataTable).row_count == 1
+        assert all(not n.markup for n in _save_errors(app))
+        assert app.is_running
+
+
+async def test_edit_grid_save_failure_rolls_back(tmp_path):
+    app, _, _ = make_app(tmp_path, [grid("a")])
+    _unwritable(app, tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("e")
+        await pilot.pause()
+        await pilot.press("end", *"x", "enter", "enter", "enter")
+        await wait_for(pilot, lambda: bool(_save_errors(app)))
+        assert [g.name for g in app.config.grids] == ["a"]
+        assert str(app.screen.query_one(DataTable).get_row_at(0)[0]) == "a"
+
+
+async def test_delete_grid_save_failure_rolls_back(tmp_path):
+    app, _, _ = make_app(tmp_path, [grid("a"), grid("b")])
+    _unwritable(app, tmp_path)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("d")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        await pilot.press("y")
+        await wait_for(pilot, lambda: bool(_save_errors(app)))
+        assert [g.name for g in app.config.grids] == ["a", "b"]
+        assert app.screen.query_one(DataTable).row_count == 2
