@@ -1,0 +1,359 @@
+from datetime import datetime, timezone
+
+from test_app_grids import FakeMgmt, text_of, wait_for
+from textual.widgets import DataTable, Static
+
+from sgbrowser.config import AppConfig, GridConfig, Settings, save_config
+from sgbrowser.mgmt_api import (
+    Account,
+    AccountUsage,
+    AuthError,
+    AuthExpiredError,
+    BucketUsage,
+    PermissionDeniedError,
+    S3KeyInfo,
+)
+from sgbrowser.ui.app import SgBrowserApp
+from sgbrowser.ui.buckets import BucketsScreen
+from sgbrowser.ui.modals import LoginModal, S3KeyModal
+from sgbrowser.ui.tenants import TenantsScreen
+
+TB = 10**12
+
+
+def usage(data_bytes=0, buckets=()):
+    return AccountUsage(
+        datetime(2026, 11, 17, 8, 30, tzinfo=timezone.utc), 0, data_bytes, list(buckets)
+    )
+
+
+ACCOUNTS = [
+    Account("1", "finance", 10 * TB),
+    Account("2", "ops", None),
+    Account("3", "finlab", 4 * TB),
+]
+USAGES = {
+    "1": usage(int(7.31 * TB), [BucketUsage("reports", 12, 3000), BucketUsage("logs", 5, 10)]),
+    "2": usage(2 * TB),
+    "3": usage(1 * TB),
+}
+
+
+class GridFake(FakeMgmt):
+    def __init__(self, accounts=ACCOUNTS, usages=USAGES, expire_list_once=False):
+        super().__init__()
+        self.accounts = accounts
+        self.usages = usages
+        self.expire_list_once = expire_list_once
+        self.usage_calls: list[str] = []
+
+    def list_accounts(self):
+        if self.expire_list_once:
+            self.expire_list_once = False
+            raise AuthExpiredError(401, "expired")
+        return list(self.accounts)
+
+    def account_usage(self, account_id):
+        self.usage_calls.append(account_id)
+        result = self.usages[account_id]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class TenantFake(FakeMgmt):
+    def __init__(self, login_error=None, key_error=None):
+        super().__init__(login_error)
+        self.key_error = key_error
+        self.account_ids: list[str | None] = []
+        self.deleted_keys: list[str] = []
+
+    def login(self, username, password, account_id=None):
+        self.account_ids.append(account_id)
+        super().login(username, password)
+
+    def create_s3_key(self, expires):
+        if self.key_error:
+            raise self.key_error
+        return S3KeyInfo("key-1", "AKID", "SECRET")
+
+    def delete_s3_key(self, key_id):
+        self.deleted_keys.append(key_id)
+
+
+class Harness:
+    def __init__(self, tmp_path, grid_fake=None, tenant_fakes=None, grid_cfg=None):
+        self.grid_fake = grid_fake or GridFake()
+        self.tenant_fakes = list(tenant_fakes or [TenantFake()])
+        self.mgmt_calls: list[str] = []
+        self.s3_calls: list[tuple] = []
+        grid_cfg = grid_cfg or GridConfig("g1", "https://adm.example", "https://s3.example", True)
+        cfg = AppConfig(grids=[grid_cfg], settings=Settings())
+        save_config(cfg, tmp_path / "c.toml")
+        self.app = SgBrowserApp(
+            cfg,
+            tmp_path / "c.toml",
+            mgmt_factory=self._mgmt,
+            s3_factory=lambda *args: self.s3_calls.append(args) or object(),
+        )
+
+    def _mgmt(self, url, verify):
+        self.mgmt_calls.append(url)
+        if len(self.mgmt_calls) == 1:
+            return self.grid_fake
+        return self.tenant_fakes.pop(0)
+
+
+async def open_tenants(h, pilot):
+    await pilot.pause()
+    await pilot.press("enter")
+    await pilot.pause()
+    await pilot.press(*"admin", "enter", *"secret", "enter")
+    await wait_for(pilot, lambda: isinstance(h.app.screen, TenantsScreen))
+    await wait_for(pilot, lambda: len(h.grid_fake.usage_calls) >= len(h.grid_fake.accounts))
+    await pilot.pause()
+
+
+def rows(table: DataTable):
+    return [list(table.get_row_at(i)) for i in range(table.row_count)]
+
+
+def names(h):
+    return [r[0] for r in rows(h.app.screen.query_one(DataTable))]
+
+
+async def open_buckets(h, pilot, row=0):
+    for _ in range(row):
+        await pilot.press("down")
+    await pilot.press("enter")
+    await wait_for(pilot, lambda: isinstance(h.app.screen, BucketsScreen))
+
+
+async def tenant_login(pilot, password="secret"):
+    await pilot.press("enter")
+    await pilot.pause()
+    await pilot.press(*"tuser", "enter", *password, "enter")
+
+
+async def test_tenants_show_quota_and_usage(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await wait_for(pilot, lambda: rows(h.app.screen.query_one(DataTable))[0][3] != "…")
+        by_name = {r[0]: r for r in rows(h.app.screen.query_one(DataTable))}
+        assert by_name["finance"][2:] == ["10.00 TB", "7.31 TB", "73%"]
+        assert by_name["ops"][2:] == ["unlimited", "2.00 TB", "–"]
+
+
+async def test_failed_usage_shows_question_mark(tmp_path):
+    usages = {**USAGES, "2": RuntimeError("boom")}
+    h = Harness(tmp_path, GridFake(usages=usages))
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await wait_for(pilot, lambda: all(r[3] != "…" for r in rows(h.app.screen.query_one(DataTable))))
+        by_name = {r[0]: r for r in rows(h.app.screen.query_one(DataTable))}
+        assert by_name["ops"][3:] == ["?", "?"]
+        assert by_name["finance"][4] == "73%"
+
+
+async def test_filter_tenants(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await pilot.press("slash")
+        await pilot.pause()
+        await pilot.press(*"FIN", "enter")
+        await pilot.pause()
+        assert names(h) == ["finance", "finlab"]
+        assert "Filter: FIN" in text_of(h.app.screen.query_one("#tenants-status", Static))
+        await pilot.press("slash", "enter")  # empty clears
+        await pilot.pause()
+        assert names(h) == ["finance", "finlab", "ops"]
+
+
+async def test_sort_cycle(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await wait_for(pilot, lambda: all(r[3] != "…" for r in rows(h.app.screen.query_one(DataTable))))
+        assert names(h) == ["finance", "finlab", "ops"]
+        await pilot.press("s")  # Belegt desc
+        assert names(h) == ["finance", "ops", "finlab"]
+        await pilot.press("s")  # % desc, unlimited (no %) last
+        assert names(h) == ["finance", "finlab", "ops"]
+        await pilot.press("s")  # back to name
+        assert names(h) == ["finance", "finlab", "ops"]
+        assert "Name ↑" in text_of(h.app.screen.query_one("#tenants-status", Static))
+
+
+async def test_sort_unknown_usage_last(tmp_path):
+    h = Harness(tmp_path, GridFake(usages={**USAGES, "1": RuntimeError("x")}))
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await wait_for(pilot, lambda: all(r[3] != "…" for r in rows(h.app.screen.query_one(DataTable))))
+        await pilot.press("s")
+        assert names(h) == ["ops", "finlab", "finance"]
+
+
+async def test_expired_token_prompts_relogin(tmp_path):
+    h = Harness(tmp_path, GridFake(expire_list_once=True))
+    async with h.app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press(*"admin", "enter", *"secret", "enter")
+        await wait_for(
+            pilot,
+            lambda: isinstance(h.app.screen, LoginModal)
+            and "Grid-Login" in text_of(h.app.screen.query_one("#login-title", Static)),
+        )
+        assert any("Sitzung abgelaufen" in n.message for n in h.app._notifications)
+        await pilot.press(*"secret2", "enter")  # user name is prefilled
+        await wait_for(pilot, lambda: isinstance(h.app.screen, TenantsScreen))
+        await wait_for(pilot, lambda: names(h) == ["finance", "finlab", "ops"])
+        assert h.grid_fake.logins == ["admin", "admin"]
+        assert h.mgmt_calls == ["https://adm.example"]  # re-login reuses the grid client
+
+
+async def test_reload_refetches(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await wait_for(pilot, lambda: all(r[3] != "…" for r in rows(h.app.screen.query_one(DataTable))))
+        h.grid_fake.accounts = [Account("2", "ops", None)]
+        await pilot.press("r")
+        await wait_for(pilot, lambda: names(h) == ["ops"])
+
+
+async def test_buckets_from_usage_without_tenant_login(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await wait_for(pilot, lambda: all(r[3] != "…" for r in rows(h.app.screen.query_one(DataTable))))
+        calls = len(h.grid_fake.usage_calls)
+        await open_buckets(h, pilot)  # "finance"
+        await pilot.pause()
+        table = h.app.screen.query_one(DataTable)
+        assert rows(table) == [["reports", "12", "3.00 KB"], ["logs", "5", "10 B"]]
+        assert "Stand: 2026-11-17 08:30:00" in text_of(h.app.screen.query_one("#buckets-status", Static))
+        assert h.mgmt_calls == ["https://adm.example"]  # no tenant client created
+        assert len(h.grid_fake.usage_calls) == calls  # cached usage, no extra call
+        assert not h.app.tenant_sessions
+
+
+async def test_tenant_session_temp_key_path(tmp_path):
+    tenant = TenantFake()
+    h = Harness(tmp_path, tenant_fakes=[tenant])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: "1" in h.app.tenant_sessions)
+        assert tenant.account_ids == ["1"]
+        assert not any(isinstance(s, S3KeyModal) for s in h.app.screen_stack)
+        assert h.s3_calls[0][1].access_key == "AKID"
+        assert any("Objektansicht" in n.message for n in h.app._notifications)
+
+
+async def test_tenant_session_manual_key_fallback(tmp_path):
+    tenant = TenantFake(key_error=PermissionDeniedError(403, "no"))
+    h = Harness(tmp_path, tenant_fakes=[tenant])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: isinstance(h.app.screen, S3KeyModal))
+        await pilot.press(*"MYKEY", "enter", *"MYSECRET", "enter")
+        await wait_for(pilot, lambda: "1" in h.app.tenant_sessions)
+        assert h.s3_calls[0][1].access_key == "MYKEY"
+        assert h.s3_calls[0][1].secret_key == "MYSECRET"
+        assert tenant.deleted_keys == []
+
+
+async def test_manual_key_cancel_cleans_up(tmp_path):
+    tenant = TenantFake(key_error=PermissionDeniedError(403, "no"))
+    h = Harness(tmp_path, tenant_fakes=[tenant])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: isinstance(h.app.screen, S3KeyModal))
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: tenant.logged_out and tenant.closed)
+        assert h.app.tenant_sessions == {}
+        assert isinstance(h.app.screen, BucketsScreen)
+
+
+async def test_tenant_login_cancel_creates_no_client(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(h.app.screen, BucketsScreen)
+        assert h.mgmt_calls == ["https://adm.example"]
+        await pilot.press("enter")  # can open the dialog again after cancel
+        await pilot.pause()
+        assert isinstance(h.app.screen, LoginModal)
+
+
+async def test_tenant_wrong_password_reopens_login(tmp_path):
+    bad = TenantFake(login_error=AuthError(401, "Ungültige Zugangsdaten"))
+    good = TenantFake()
+    h = Harness(tmp_path, tenant_fakes=[bad, good])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot, "wrong")
+        await wait_for(
+            pilot,
+            lambda: isinstance(h.app.screen, LoginModal)
+            and "Ungültige Zugangsdaten" in text_of(h.app.screen.query_one("#login-error", Static)),
+        )
+        assert bad.logged_out and bad.closed
+        await pilot.press(*"secret", "enter")  # user name stays prefilled
+        await wait_for(pilot, lambda: "1" in h.app.tenant_sessions)
+        assert good.logins == ["tuser"]
+
+
+async def test_tenant_s3_override_used(tmp_path):
+    cfg = GridConfig(
+        "g1", "https://adm.example", "https://s3.example", True, {"1": "https://s3-special.example"}
+    )
+    h = Harness(tmp_path, grid_cfg=cfg)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: bool(h.s3_calls))
+        url, creds, verify, workers = h.s3_calls[0]
+        assert (url, verify, workers) == ("https://s3-special.example", True, 16)
+
+
+async def test_leaving_buckets_closes_tenant(tmp_path):
+    tenant = TenantFake()
+    h = Harness(tmp_path, tenant_fakes=[tenant])
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        await tenant_login(pilot)
+        await wait_for(pilot, lambda: "1" in h.app.tenant_sessions)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(h.app.screen, TenantsScreen)
+        assert h.app.tenant_sessions == {}
+        assert tenant.deleted_keys == ["key-1"]
+        assert tenant.logged_out and tenant.closed
+        assert h.grid_fake.logged_out is False  # grid session stays open
+
+
+async def test_back_from_tenants_closes_grid(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert h.grid_fake.logged_out and h.app.grid_mgmt is None

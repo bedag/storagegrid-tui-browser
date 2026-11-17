@@ -121,6 +121,7 @@ class GridsScreen(Screen):
             if result is None:
                 return
             user, password = result
+            self.app.grid_username = user  # type: ignore[attr-defined]
             self._connecting = True
             self.app.notify("Verbinde…")
             # The password lives only in this call chain; it is never stored.
