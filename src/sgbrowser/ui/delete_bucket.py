@@ -58,8 +58,13 @@ def _lock_text(cfg: BucketLockConfig | None) -> str:
         return "aus"
     text = "an"
     if cfg.default_mode:
-        period = f"{cfg.default_days}d" if cfg.default_days else f"{cfg.default_years}y"
-        text += f" (Default {cfg.default_mode} {period})"
+        if cfg.default_days:
+            period = f" {cfg.default_days}d"
+        elif cfg.default_years:
+            period = f" {cfg.default_years}y"
+        else:
+            period = ""
+        text += f" (Default {cfg.default_mode}{period})"
     return text
 
 
@@ -121,6 +126,10 @@ class DeleteBucketScreen(Screen):
         self._quit_after = False
         self._progress: DeleteProgress | None = None  # last progress (worker threads write)
         self._last_render = 0.0
+        self._progress_lock = threading.Lock()
+        # Bypass only counts after the explicit "Ja" in the second confirmation.
+        self._governance_confirmed = False
+        self._governance_pending = False
 
     # -- layout ------------------------------------------------------------
 
@@ -211,11 +220,21 @@ class DeleteBucketScreen(Screen):
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         event.stop()
         if not event.value:  # unchecking (also our own reset below) needs no confirmation
+            self._governance_confirmed = False
             return
+        self._governance_confirmed = False
+        self._governance_pending = True
 
         def decided(yes: bool | None) -> None:
-            if not yes and self.is_attached:
-                self.query_one("#governance", Checkbox).value = False
+            self._governance_pending = False
+            if not self.is_attached:
+                return
+            box = self.query_one("#governance", Checkbox)
+            if yes and box.value:
+                self._governance_confirmed = True
+            else:
+                self._governance_confirmed = False
+                box.value = False
 
         self.app.push_screen(
             ConfirmModal("Governance-geschützte Objekte werden unwiderruflich gelöscht. Fortfahren?"),
@@ -245,11 +264,14 @@ class DeleteBucketScreen(Screen):
         if self.phase != "form" or not self._name_matches():
             return
         app = self.app
+        if self._governance_pending:  # e.g. typeahead: Enter before the dialog was answered
+            app.notify("Bitte zuerst die Governance-Rückfrage beantworten", severity="warning")
+            return
         if app.active_delete is not None:  # type: ignore[attr-defined]
             app.notify("Es läuft bereits ein Bucket-Löschvorgang", severity="error")
             return
         self.phase = "running"
-        bypass = self.query_one("#governance", Checkbox).value
+        bypass = self.query_one("#governance", Checkbox).value and self._governance_confirmed
         self.query_one("#delete-form").display = False
         self.query_one("#delete-progress").display = True
         total = self.usage.object_count
@@ -279,12 +301,19 @@ class DeleteBucketScreen(Screen):
         app.call_in_ui(self._finished, result, error)
 
     def _on_progress(self, app, progress: DeleteProgress) -> None:
-        """Called from deleter worker threads (serialized by the deleter)."""
-        self._progress = progress
-        now = time.monotonic()
-        if now - self._last_render >= UI_UPDATE_INTERVAL_S:
+        """Called concurrently from deleter worker threads; keeps only the newest snapshot."""
+        with self._progress_lock:
+            last = self._progress
+            if last is not None and (
+                progress.deleted + progress.errors < last.deleted + last.errors
+            ):
+                return  # a late, older snapshot must not overwrite a newer one
+            self._progress = progress
+            now = time.monotonic()
+            if now - self._last_render < UI_UPDATE_INTERVAL_S:
+                return
             self._last_render = now
-            app.call_in_ui(self._render_progress)
+        app.call_in_ui(self._render_progress)
 
     def _render_progress(self) -> None:
         p = self._progress

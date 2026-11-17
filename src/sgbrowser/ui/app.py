@@ -61,8 +61,11 @@ class SgBrowserApp(App):
 
     def on_unmount(self) -> None:
         self.shutting_down = True
+        # Exits that bypass action_quit (crash, app.exit() elsewhere, terminal closed) land
+        # here with a delete still running: stop it queuing new batches before the session
+        # (and its temporary S3 key) is closed below. In-flight batches may still finish.
         if self.active_delete is not None:
-            self.active_delete.cancel_now()  # stop queuing batches before the keys go away
+            self.active_delete.cancel_now()
         self.close_grid()
 
     async def action_quit(self) -> None:

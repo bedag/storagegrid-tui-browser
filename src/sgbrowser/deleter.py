@@ -167,10 +167,12 @@ def delete_bucket(
                     errors=len(skipped),
                     elapsed_s=time.monotonic() - started,
                 )
-                try:
-                    on_progress(progress)
-                except Exception:  # noqa: BLE001 - a UI callback must not kill the run
-                    log.exception("on_progress callback failed")
+            # Outside the lock: a slow callback must not stall the other batches. Calls may
+            # therefore overlap and arrive out of order; the callback keeps the newest one.
+            try:
+                on_progress(progress)
+            except Exception:  # noqa: BLE001 - a UI callback must not kill the run
+                log.exception("on_progress callback failed")
         finally:
             slots.release()
 

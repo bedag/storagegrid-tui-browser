@@ -188,13 +188,30 @@ def test_progress_reported(moto_s3):
 
     assert result.deleted == 1200
     assert seen, "on_progress never called"
-    assert seen[-1].deleted == 1200
-    assert seen[-1].listed == 1200
-    assert seen[-1].errors == 0
-    for prev, cur in zip(seen, seen[1:]):
-        assert cur.deleted >= prev.deleted
-        assert cur.listed >= prev.listed
-        assert cur.elapsed_s >= prev.elapsed_s
+    # Calls run outside the engine lock and may arrive out of order: the newest wins.
+    newest = max(seen, key=lambda p: p.deleted + p.errors)
+    assert newest.deleted == 1200
+    assert newest.listed == 1200
+    assert newest.errors == 0
+
+
+def test_slow_progress_callback_does_not_block_other_batches():
+    fake = FakeS3([[[("a", "1")], [("b", "2")]]])
+    second_arrived = threading.Event()
+    calls = []
+    unblocked_by_second = []
+
+    def on_progress(p):
+        calls.append(p)
+        if len(calls) == 1:  # a slow UI round trip on the first batch
+            unblocked_by_second.append(second_arrived.wait(1))
+        else:
+            second_arrived.set()
+
+    result = _run(fake, workers=2, progress=on_progress)
+
+    assert unblocked_by_second == [True]  # the other batch reported while the first waited
+    assert result.deleted == 2
 
 
 def test_delete_key_versions_single(moto_s3):

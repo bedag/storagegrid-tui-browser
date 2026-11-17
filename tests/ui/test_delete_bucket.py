@@ -11,12 +11,15 @@ from moto.core.models import DEFAULT_ACCOUNT_ID
 from moto.s3.models import s3_backends
 from test_app_grids import FakeMgmt, grid, make_app, text_of, wait_for
 from test_tenants_buckets import Harness, open_buckets, open_tenants, tenant_login
+from textual import events
 from textual.widgets import Button, Checkbox, DataTable, Input, ProgressBar, Static
 
 from sgbrowser.credentials import S3Credentials, TenantSession
+from sgbrowser.deleter import DeleteProgress
 from sgbrowser.mgmt_api import BucketUsage
+from sgbrowser.objects import BucketLockConfig
 from sgbrowser.ui.buckets import BucketsScreen
-from sgbrowser.ui.delete_bucket import DeleteBucketScreen
+from sgbrowser.ui.delete_bucket import DeleteBucketScreen, _lock_text
 from sgbrowser.ui.modals import ConfirmModal
 
 BUCKET = "mybucket"
@@ -263,6 +266,51 @@ async def test_governance_checkbox_requires_second_confirm(tmp_path):
         await wait_done(pilot, screen)
         assert fake.delete_calls
         assert all(c.get("BypassGovernanceRetention") is True for c in fake.delete_calls)
+
+
+async def test_start_while_governance_confirmation_pending_is_refused(tmp_path):
+    fake = FakeS3(lock_enabled=True)
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_delete(app, pilot, fake, count=30)
+        screen.query_one("#confirm-name", Input).value = BUCKET
+        await pilot.pause()
+        screen.query_one(Checkbox).focus()
+        await pilot.pause()
+        # Typeahead: check the box, move to the input and press Enter in one tick,
+        # before the confirmation dialog was answered.
+        for key, char in (("space", " "), ("tab", None), ("enter", None)):
+            app.post_message(events.Key(key, char))
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        await pilot.pause()
+        await pilot.pause()
+        assert screen.phase == "form"  # not started
+        assert fake.delete_calls == []
+        await pilot.press("n")
+        await wait_for(pilot, lambda: app.screen is screen)
+        await pilot.pause()
+        assert screen.query_one(Checkbox).value is False
+        await start_delete(pilot, screen, name="")  # name is already typed
+        await wait_done(pilot, screen)
+        assert fake.delete_calls
+        assert not any("BypassGovernanceRetention" in c for c in fake.delete_calls)
+
+
+async def test_older_progress_snapshot_is_ignored(tmp_path):
+    fake = FakeS3()
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_delete(app, pilot, fake, count=30)
+        # from a thread, like the deleter's worker threads
+        await asyncio.to_thread(screen._on_progress, app, DeleteProgress(20, 20, 0, 1.0))
+        await asyncio.to_thread(screen._on_progress, app, DeleteProgress(10, 10, 0, 0.5))  # late
+        assert screen._progress.deleted == 20
+
+
+def test_lock_text_without_retention_period():
+    assert _lock_text(BucketLockConfig(True, "GOVERNANCE", None, None)) == "an (Default GOVERNANCE)"
+    assert _lock_text(BucketLockConfig(True, None, None, None)) == "an"
+    assert _lock_text(None) == "?"
 
 
 async def test_without_governance_bypass_flag_not_sent(tmp_path):
