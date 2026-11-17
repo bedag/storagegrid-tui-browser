@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import pytest
 from botocore.exceptions import ClientError
@@ -37,9 +37,9 @@ class ItEnv:
     s3_url: str
     account_id: str
     tenant_user: str
-    tenant_password: str
+    tenant_password: str = field(repr=False)
     grid_user: str
-    grid_password: str
+    grid_password: str = field(repr=False)
     verify_tls: bool
 
 

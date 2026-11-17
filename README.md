@@ -64,8 +64,8 @@ verify_tls = true       # false nur für Tests mit selbstsigniertem Zertifikat (
 
 ## Bedienung und Tastenübersicht
 
-Ablauf: Grid wählen und mit Grid-Admin-Login verbinden → Tenant wählen (Tenant-Login nötig) →
-Bucket → Objekte. Dialoge: Eingabefelder mit Enter weiterschalten / bestätigen, `Esc` bricht ab.
+Ablauf: Grid wählen und mit Grid-Admin-Login verbinden → Tenant wählen → Bucket öffnen
+(beim ersten Öffnen oder Löschen eines Buckets Tenant-Login) → Objekte. Dialoge: Eingabefelder mit Enter weiterschalten / bestätigen, `Esc` bricht ab.
 Beenden: `q` in der Grid-Liste, jederzeit `Ctrl+Q`.
 
 | Ansicht | Taste | Aktion |
@@ -73,13 +73,13 @@ Beenden: `q` in der Grid-Liste, jederzeit `Ctrl+Q`.
 | Grids | `Enter` | Verbinden (Grid-Login) |
 | | `a` / `e` / `d` | Grid hinzufügen / bearbeiten / löschen |
 | | `q` | Beenden |
-| Tenants | `Enter` | Tenant öffnen → Buckets (Tenant-Login) |
+| Tenants | `Enter` | Tenant öffnen → Buckets |
 | | `/` | Filter (Name oder Account-ID, leer = alle) |
 | | `s` | Sortierung umschalten |
 | | `r` | Neu laden |
 | | `Esc` | Zurück (Grid-Verbindung wird geschlossen) |
-| Buckets | `Enter` | Objekte des Buckets |
-| | `x` | Bucket löschen |
+| Buckets | `Enter` | Objekte des Buckets (Tenant-Login) |
+| | `x` | Bucket löschen (Tenant-Login) |
 | | `r` | Neu laden |
 | | `Esc` | Zurück zu den Tenants |
 | Objekte | `Enter` | In Ordner (Präfix) wechseln |
@@ -142,17 +142,28 @@ Auf dem Zielhost (im Bundle-Ordner) setzen, dann `run-tests` starten:
 
 Sind nicht alle Pflichtvariablen gesetzt, werden alle Tests übersprungen.
 
+Passwörter verdeckt eingeben, nie im Klartext auf der Kommandozeile (Shell-History):
+
 ```powershell
-# Windows
+# Windows (PowerShell 7)
 $env:SGB_IT_ADMIN_URL = "https://admin.grid.example.org"   # usw.
+$env:SGB_IT_GRID_PASSWORD = Read-Host -MaskInput 'Grid-Passwort'
+$env:SGB_IT_TENANT_PASSWORD = Read-Host -MaskInput 'Tenant-Passwort'
 .\run-tests.ps1
 ```
 
+Windows PowerShell 5.1 kennt `-MaskInput` nicht; dort (analog für `SGB_IT_TENANT_PASSWORD`):
+`$env:SGB_IT_GRID_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host -AsSecureString 'Grid-Passwort')).Password`
+
 ```sh
-# Linux
+# Linux (bash/zsh)
 export SGB_IT_ADMIN_URL=https://admin.grid.example.org     # usw.
+printf 'Grid-Passwort: ';   read -rs SGB_IT_GRID_PASSWORD;   echo; export SGB_IT_GRID_PASSWORD
+printf 'Tenant-Passwort: '; read -rs SGB_IT_TENANT_PASSWORD; echo; export SGB_IT_TENANT_PASSWORD
 ./run-tests.sh
 ```
+
+In einer reinen POSIX-`sh` ohne `read -s`: `stty -echo; read -r SGB_IT_GRID_PASSWORD; stty echo`.
 
 `run-tests.*` installiert pytest und pytest-asyncio aus `wheels/` und führt
 `pytest -o addopts="" -m integration tests/integration -v` aus. Aus dem Quellbaum:
@@ -160,6 +171,7 @@ export SGB_IT_ADMIN_URL=https://admin.grid.example.org     # usw.
 
 Tests: API-Version und Login, temporärer Key anlegen/löschen, Tenant-Liste und Usage,
 Löschen eines versionierten Buckets (2000 Objekte × 2 Versionen, Laufzeit wird ausgegeben),
+Löschen eines unversionierten Buckets über mehrere Listing-Seiten (1500 Objekte),
 Object-Lock/Governance ohne und mit Bypass, Lesen von Retention und Legal Hold. Object-Lock-Tests
 werden übersprungen, wenn das Grid Object-Lock-Buckets ablehnt.
 
