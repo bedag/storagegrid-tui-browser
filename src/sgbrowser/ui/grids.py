@@ -1,0 +1,157 @@
+"""Grid list screen: add / edit / delete grids and connect (login)."""
+
+from __future__ import annotations
+
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.screen import Screen
+from textual.widgets import DataTable, Footer, Header, Static
+
+from sgbrowser.config import GridConfig, save_config
+from sgbrowser.mgmt_api import ApiError, MgmtClient
+from sgbrowser.ui.modals import ConfirmModal, GridFormModal, LoginModal
+from sgbrowser.ui.tenants import TenantsScreen
+
+
+class GridsScreen(Screen):
+    BINDINGS = [
+        Binding("enter", "connect", "Verbinden", priority=True),
+        Binding("a", "add", "Neu"),
+        Binding("e", "edit", "Bearbeiten"),
+        Binding("d", "delete", "Löschen"),
+        Binding("q", "quit_app", "Beenden"),
+    ]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static("Keine Grids konfiguriert – mit [a] ein Grid hinzufügen.", id="grids-empty")
+        yield DataTable(id="grids-table", cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one(DataTable).add_columns("Name", "Admin-URL", "S3-URL", "TLS")
+        self._refresh_table()
+        self.query_one(DataTable).focus()
+
+    @property
+    def _grids(self) -> list[GridConfig]:
+        return self.app.config.grids  # type: ignore[attr-defined]
+
+    def _refresh_table(self, select: str | None = None) -> None:
+        table = self.query_one(DataTable)
+        table.clear()
+        for g in self._grids:
+            table.add_row(
+                g.name, g.admin_url, g.s3_url, "ja" if g.verify_tls else "NEIN", key=g.name
+            )
+        self.query_one("#grids-empty").display = not self._grids
+        table.display = bool(self._grids)
+        if select is not None:
+            table.move_cursor(row=table.get_row_index(select))
+
+    def _selected(self) -> GridConfig | None:
+        row = self.query_one(DataTable).cursor_row
+        return self._grids[row] if 0 <= row < len(self._grids) else None
+
+    def _save(self) -> None:
+        save_config(self.app.config, self.app.config_path)  # type: ignore[attr-defined]
+
+    # -- add / edit / delete ----------------------------------------------
+
+    def action_add(self) -> None:
+        names = [g.name for g in self._grids]
+
+        def done(result: GridConfig | None) -> None:
+            if result is None:
+                return
+            self._grids.append(result)
+            self._save()
+            self._refresh_table(select=result.name)
+
+        self.app.push_screen(GridFormModal(None, names), done)
+
+    def action_edit(self) -> None:
+        grid = self._selected()
+        if grid is None:
+            return
+        names = [g.name for g in self._grids]
+
+        def done(result: GridConfig | None) -> None:
+            if result is None:
+                return
+            self._grids[self._grids.index(grid)] = result
+            self._save()
+            self._refresh_table(select=result.name)
+
+        self.app.push_screen(GridFormModal(grid, names), done)
+
+    def action_delete(self) -> None:
+        grid = self._selected()
+        if grid is None:
+            return
+
+        def done(confirmed: bool | None) -> None:
+            if not confirmed:
+                return
+            self._grids.remove(grid)
+            self._save()
+            self._refresh_table()
+
+        self.app.push_screen(ConfirmModal(f"Grid {grid.name!r} wirklich löschen?"), done)
+
+    def action_quit_app(self) -> None:
+        self.app.exit()
+
+    # -- connect -----------------------------------------------------------
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        event.stop()
+        self.action_connect()
+
+    def action_connect(self) -> None:
+        grid = self._selected()
+        if grid is not None:
+            self._ask_login(grid)
+
+    def _ask_login(self, grid: GridConfig, error: str = "", username: str = "") -> None:
+        def done(result: tuple[str, str] | None) -> None:
+            if result is None:
+                return
+            user, password = result
+            # The password lives only in this call chain; it is never stored.
+            self.run_worker(
+                lambda: self._login_worker(grid, user, password),
+                thread=True,
+                exit_on_error=False,
+            )
+
+        self.app.push_screen(LoginModal(f"Login: {grid.name}", error, username), done)
+
+    def _login_worker(self, grid: GridConfig, user: str, password: str) -> None:
+        app = self.app
+        mgmt = app.mgmt_factory(grid.admin_url, grid.verify_tls)  # type: ignore[attr-defined]
+        try:
+            mgmt.check_api_version()
+            mgmt.login(user, password)
+        except ApiError as exc:
+            self._login_failed(mgmt, grid, user, str(exc))
+            return
+        except Exception as exc:  # unexpected: keep the dialog flow, never crash
+            self._login_failed(mgmt, grid, user, f"Unerwarteter Fehler: {exc}")
+            return
+        app.call_from_thread(self._login_succeeded, mgmt, grid)
+
+    def _login_failed(self, mgmt: MgmtClient, grid: GridConfig, user: str, message: str) -> None:
+        try:
+            mgmt.close()
+        except Exception:
+            pass
+        self.app.call_from_thread(self._ask_login, grid, message, user)
+
+    def _login_succeeded(self, mgmt: MgmtClient, grid: GridConfig) -> None:
+        app = self.app
+        app.grid = grid  # type: ignore[attr-defined]
+        app.grid_mgmt = mgmt  # type: ignore[attr-defined]
+        if not grid.verify_tls:
+            app.notify("TLS-Prüfung ist für dieses Grid deaktiviert", severity="warning", timeout=8)
+        app.push_screen(TenantsScreen())
