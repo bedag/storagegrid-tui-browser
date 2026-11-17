@@ -99,10 +99,11 @@ class BucketsScreen(Screen):
         if self._opening or self._usage is None or not self._usage.buckets:
             return
         self._opening = True
+        bucket = self._usage.buckets[self.query_one(DataTable).cursor_row].name
         # App-owned worker: leaving this screen must not cancel a login in flight.
-        self.app.run_worker(self._open_bucket(self.app))
+        self.app.run_worker(self._open_bucket(self.app, bucket))
 
-    async def _open_bucket(self, app) -> None:
+    async def _open_bucket(self, app, bucket: str) -> None:
         try:
             session = await app.ensure_tenant_session(self.account)
             if session is None:
@@ -110,7 +111,9 @@ class BucketsScreen(Screen):
             if not self.is_attached:  # user left while the login ran: release the session
                 app.close_tenant_async(self.account.id)
                 return
-            app.notify("Objektansicht folgt")  # replaced by ObjectsScreen in Task 9
+            from sgbrowser.ui.objects_view import ObjectsScreen
+
+            app.push_screen(ObjectsScreen(session, bucket))
         finally:
             self._opening = False
 

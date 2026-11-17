@@ -210,3 +210,32 @@ class GridFormModal(ModalScreen[GridConfig | None]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+
+class ChoiceModal(ModalScreen[str | None]):
+    """Offers the delete scope for one key. Dismisses with "v" (this version), "a" (all
+    versions) or None (cancelled)."""
+
+    DEFAULT_CSS = _MODAL_CSS.format(cls="ChoiceModal")
+    BINDINGS = [
+        Binding("v", "choose('v')", "Diese Version"),
+        Binding("a", "choose('a')", "Alle Versionen"),
+        Binding("escape", "cancel", "Abbrechen"),
+    ]
+
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self._title = title
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self._title, id="choice-title")
+            yield Label("[v] Nur diese Version")
+            yield Label("[a] Alle Versionen dieses Keys")
+            yield Label("[Esc] Abbrechen")
+
+    def action_choose(self, choice: str) -> None:
+        self.dismiss(choice)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)

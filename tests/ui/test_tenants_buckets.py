@@ -18,6 +18,7 @@ from sgbrowser.mgmt_api import (
 from sgbrowser.ui.app import SgBrowserApp
 from sgbrowser.ui.buckets import BucketsScreen
 from sgbrowser.ui.modals import LoginModal, S3KeyModal
+from sgbrowser.ui.objects_view import ObjectsScreen
 from sgbrowser.ui.tenants import TenantsScreen
 
 TB = 10**12
@@ -269,7 +270,7 @@ async def test_tenant_session_temp_key_path(tmp_path):
         assert tenant.account_ids == ["1"]
         assert not any(isinstance(s, S3KeyModal) for s in h.app.screen_stack)
         assert h.s3_calls[0][1].access_key == "AKID"
-        assert any("Objektansicht" in n.message for n in h.app._notifications)
+        assert isinstance(h.app.screen, ObjectsScreen)
 
 
 async def test_tenant_session_manual_key_fallback(tmp_path):
@@ -357,7 +358,10 @@ async def test_leaving_buckets_closes_tenant(tmp_path):
         await open_tenants(h, pilot)
         await open_buckets(h, pilot)
         await tenant_login(pilot)
-        await wait_for(pilot, lambda: "1" in h.app.tenant_sessions)
+        await wait_for(pilot, lambda: isinstance(h.app.screen, ObjectsScreen))
+        await pilot.press("escape")  # leaves the object view only: the session stays open
+        await wait_for(pilot, lambda: isinstance(h.app.screen, BucketsScreen))
+        assert "1" in h.app.tenant_sessions and not tenant.logged_out
         await pilot.press("escape")
         await wait_for(pilot, lambda: tenant.logged_out and tenant.closed)
         assert isinstance(h.app.screen, TenantsScreen)
