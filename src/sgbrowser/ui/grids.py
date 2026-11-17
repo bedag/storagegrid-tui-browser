@@ -15,12 +15,14 @@ from sgbrowser.ui.tenants import TenantsScreen
 
 class GridsScreen(Screen):
     BINDINGS = [
-        Binding("enter", "connect", "Verbinden", priority=True),
+        Binding("enter", "connect", "Verbinden"),
         Binding("a", "add", "Neu"),
         Binding("e", "edit", "Bearbeiten"),
         Binding("d", "delete", "Löschen"),
         Binding("q", "quit_app", "Beenden"),
     ]
+
+    _connecting = False
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -104,13 +106,14 @@ class GridsScreen(Screen):
 
     # -- connect -----------------------------------------------------------
 
+    # DataTable consumes Enter itself and reports it as RowSelected.
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         event.stop()
         self.action_connect()
 
     def action_connect(self) -> None:
         grid = self._selected()
-        if grid is not None:
+        if grid is not None and not self._connecting:
             self._ask_login(grid)
 
     def _ask_login(self, grid: GridConfig, error: str = "", username: str = "") -> None:
@@ -118,6 +121,8 @@ class GridsScreen(Screen):
             if result is None:
                 return
             user, password = result
+            self._connecting = True
+            self.app.notify("Verbinde…")
             # The password lives only in this call chain; it is never stored.
             self.run_worker(
                 lambda: self._login_worker(grid, user, password),
@@ -129,8 +134,11 @@ class GridsScreen(Screen):
 
     def _login_worker(self, grid: GridConfig, user: str, password: str) -> None:
         app = self.app
-        mgmt = app.mgmt_factory(grid.admin_url, grid.verify_tls)  # type: ignore[attr-defined]
+        mgmt: MgmtClient | None = None
         try:
+            mgmt = app.mgmt_factory(grid.admin_url, grid.verify_tls)  # type: ignore[attr-defined]
+            # Register before login so close_grid() can clean up an in-flight login.
+            app.grid_mgmt = mgmt  # type: ignore[attr-defined]
             mgmt.check_api_version()
             mgmt.login(user, password)
         except ApiError as exc:
@@ -139,17 +147,45 @@ class GridsScreen(Screen):
         except Exception as exc:  # unexpected: keep the dialog flow, never crash
             self._login_failed(mgmt, grid, user, f"Unerwarteter Fehler: {exc}")
             return
-        app.call_from_thread(self._login_succeeded, mgmt, grid)
+        if app.shutting_down or app.grid_mgmt is not mgmt:  # type: ignore[attr-defined]
+            self._discard(mgmt)  # app quit while logging in
+            return
+        self._call_in_app(self._login_succeeded, mgmt, grid)
 
-    def _login_failed(self, mgmt: MgmtClient, grid: GridConfig, user: str, message: str) -> None:
+    def _call_in_app(self, fn, *args) -> None:
         try:
-            mgmt.close()
-        except Exception:
+            self.app.call_from_thread(fn, *args)
+        except Exception:  # app already gone
             pass
-        self.app.call_from_thread(self._ask_login, grid, message, user)
+
+    @staticmethod
+    def _discard(mgmt: MgmtClient | None) -> None:
+        if mgmt is None:
+            return
+        for step in (mgmt.logout, mgmt.close):
+            try:
+                step()
+            except Exception:
+                pass
+
+    def _login_failed(
+        self, mgmt: MgmtClient | None, grid: GridConfig, user: str, message: str
+    ) -> None:
+        app = self.app
+        if mgmt is not None and app.grid_mgmt is mgmt:  # type: ignore[attr-defined]
+            app.grid_mgmt = None  # type: ignore[attr-defined]
+        self._discard(mgmt)
+        if app.shutting_down:  # type: ignore[attr-defined]
+            return
+        self._call_in_app(self._reopen_login, grid, message, user)
+
+    def _reopen_login(self, grid: GridConfig, message: str, user: str) -> None:
+        self._connecting = False
+        self._ask_login(grid, message, user)
 
     def _login_succeeded(self, mgmt: MgmtClient, grid: GridConfig) -> None:
         app = self.app
+        self._connecting = False
         app.grid = grid  # type: ignore[attr-defined]
         app.grid_mgmt = mgmt  # type: ignore[attr-defined]
         if not grid.verify_tls:

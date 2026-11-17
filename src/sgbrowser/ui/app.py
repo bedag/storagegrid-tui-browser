@@ -33,6 +33,7 @@ class SgBrowserApp(App):
         self.grid: GridConfig | None = None
         self.grid_mgmt: MgmtClient | None = None
         self.tenant_sessions: dict[str, TenantSession] = {}
+        self.shutting_down = False
 
     def on_mount(self) -> None:
         from sgbrowser.ui.grids import GridsScreen
@@ -40,6 +41,7 @@ class SgBrowserApp(App):
         self.push_screen(GridsScreen())
 
     def on_unmount(self) -> None:
+        self.shutting_down = True
         self.close_grid()
 
     def close_tenant(self, account_id: str) -> None:

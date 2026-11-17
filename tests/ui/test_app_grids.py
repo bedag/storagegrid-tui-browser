@@ -206,5 +206,8 @@ async def test_password_not_persisted(tmp_path):
         await pilot.pause()
         await login(pilot, password="hunter2-xyz")
         await wait_for(pilot, lambda: isinstance(app.screen, TenantsScreen))
+        assert not any(isinstance(s, LoginModal) for s in app.screen_stack)
+        for screen in app.screen_stack:
+            assert all("hunter2-xyz" not in i.value for i in screen.query(Input))
     assert "hunter2-xyz" not in path.read_text(encoding="utf-8")
     assert "hunter2-xyz" not in repr(vars(app))
