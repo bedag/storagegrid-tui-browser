@@ -74,12 +74,17 @@ class TenantsScreen(Screen):
         try:
             accounts = mgmt.list_accounts()
         except AuthExpiredError:
-            app.call_in_ui(app.relogin_grid, self._load)  # type: ignore[attr-defined]
+            app.call_in_ui(app.relogin_grid, self._retry_load)  # type: ignore[attr-defined]
             return
         except Exception as exc:
             app.call_in_ui(self._load_failed, gen, str(exc))  # type: ignore[attr-defined]
             return
         app.call_in_ui(self._accounts_loaded, gen, accounts)  # type: ignore[attr-defined]
+
+    def _retry_load(self) -> None:
+        # Runs after a grid re-login, possibly after the user left this screen.
+        if self.is_attached:
+            self._load()
 
     def _load_failed(self, gen: int, message: str) -> None:
         if gen == self._gen and self.is_attached:

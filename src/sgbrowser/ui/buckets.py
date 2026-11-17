@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Static
 
-from sgbrowser.mgmt_api import Account, AccountUsage, AuthExpiredError
+from sgbrowser.credentials import TenantSession
+from sgbrowser.mgmt_api import Account, AccountUsage, AuthExpiredError, BucketUsage
 from sgbrowser.ui.widgets import TlsWarning
 from sgbrowser.units import format_bytes
 
 
 class BucketsScreen(Screen):
-    # `x` (delete bucket) is left unbound until Task 10.
     BINDINGS = [
         Binding("enter", "open", "Objekte"),
+        Binding("x", "delete", "Bucket löschen"),
         Binding("r", "reload", "Neu laden"),
         Binding("escape", "back", "Zurück"),
     ]
@@ -58,12 +61,17 @@ class BucketsScreen(Screen):
         try:
             usage = mgmt.account_usage(self.account.id)
         except AuthExpiredError:
-            app.call_in_ui(app.relogin_grid, self._load)  # type: ignore[attr-defined]
+            app.call_in_ui(app.relogin_grid, self._retry_load)  # type: ignore[attr-defined]
             return
         except Exception as exc:
             app.call_in_ui(self._load_failed, gen, str(exc))  # type: ignore[attr-defined]
             return
         app.call_in_ui(self._loaded, gen, usage)  # type: ignore[attr-defined]
+
+    def _retry_load(self) -> None:
+        # Runs after a grid re-login, possibly after the user left this screen.
+        if self.is_attached:
+            self._load()
 
     def _load_failed(self, gen: int, message: str) -> None:
         if gen == self._gen and self.is_attached:
@@ -95,15 +103,44 @@ class BucketsScreen(Screen):
         event.stop()
         self.action_open()
 
-    def action_open(self) -> None:
-        if self._opening or self._usage is None or not self._usage.buckets:
-            return
-        self._opening = True
-        bucket = self._usage.buckets[self.query_one(DataTable).cursor_row].name
-        # App-owned worker: leaving this screen must not cancel a login in flight.
-        self.app.run_worker(self._open_bucket(self.app, bucket))
+    def _selected_bucket(self) -> BucketUsage | None:
+        if self._usage is None or not self._usage.buckets:
+            return None
+        row = self.query_one(DataTable).cursor_row
+        buckets = self._usage.buckets
+        return buckets[row] if 0 <= row < len(buckets) else None
 
-    async def _open_bucket(self, app, bucket: str) -> None:
+    def action_open(self) -> None:
+        bucket = self._selected_bucket()
+        if self._opening or bucket is None:
+            return
+        from sgbrowser.ui.objects_view import ObjectsScreen
+
+        self._with_session(lambda session: ObjectsScreen(session, bucket.name))
+
+    def action_delete(self) -> None:
+        bucket = self._selected_bucket()
+        if self._opening or bucket is None:
+            return
+        from sgbrowser.ui.delete_bucket import DeleteBucketScreen
+
+        # Captured now: the usage may be reloaded while the tenant login runs.
+        when = self._usage.calculation_time  # type: ignore[union-attr]
+        workers = self.app.config.settings.delete_workers  # type: ignore[attr-defined]
+        self._with_session(
+            lambda session: DeleteBucketScreen(session, bucket, when, workers),
+            self._after_delete,
+        )
+
+    def _with_session(
+        self, make_screen: Callable[[TenantSession], Screen], callback: Callable | None = None
+    ) -> None:
+        """Open the tenant session (login if needed), then push `make_screen(session)`."""
+        self._opening = True
+        # App-owned worker: leaving this screen must not cancel a login in flight.
+        self.app.run_worker(self._push_with_session(self.app, make_screen, callback))
+
+    async def _push_with_session(self, app, make_screen, callback) -> None:
         try:
             session = await app.ensure_tenant_session(self.account)
             if session is None:
@@ -111,11 +148,13 @@ class BucketsScreen(Screen):
             if not self.is_attached:  # user left while the login ran: release the session
                 app.close_tenant_async(self.account.id)
                 return
-            from sgbrowser.ui.objects_view import ObjectsScreen
-
-            app.push_screen(ObjectsScreen(session, bucket))
+            app.push_screen(make_screen(session), callback)
         finally:
             self._opening = False
+
+    def _after_delete(self, _started: bool | None) -> None:
+        if self.is_attached:
+            self._load()
 
     def action_reload(self) -> None:
         self._load()

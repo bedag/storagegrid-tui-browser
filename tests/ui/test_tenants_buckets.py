@@ -463,3 +463,72 @@ async def test_concurrent_ensure_creates_one_session(tmp_path):
         assert results[0] is results[1] is h.app.tenant_sessions["1"]
         assert len(h.mgmt_calls) == 2  # grid + exactly one tenant client
         assert len(h.s3_calls) == 1
+
+
+class GatedGridFake(GridFake):
+    """Grid fake whose login blocks while `gate` is cleared."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def login(self, username, password, account_id=None):
+        self.gate.wait(5)
+        super().login(username, password, account_id)
+
+
+def spy_end_relogin(app):
+    """Record exceptions raised by the re-login retries (the worker swallows them)."""
+    errors: list[Exception] = []
+    original = app._end_relogin
+
+    def spy(success):
+        try:
+            original(success)
+        except Exception as exc:
+            errors.append(exc)
+            raise
+
+    app._end_relogin = spy
+    return errors
+
+
+async def relogin_then_leave(h, pilot, fake):
+    await wait_for(pilot, lambda: isinstance(h.app.screen, LoginModal))
+    fake.gate.clear()
+    await pilot.press(*"secret2", "enter")  # re-login now blocks in the worker thread
+    await wait_for(pilot, lambda: not isinstance(h.app.screen, LoginModal))
+    await pilot.press("escape")  # leave the screen whose retry is queued
+    await pilot.pause()
+    fake.gate.set()
+    await wait_for(pilot, lambda: not h.app._relogin_active)
+    await pilot.pause()
+
+
+async def test_relogin_retry_after_leaving_buckets_is_ignored(tmp_path):
+    fake = GatedGridFake()
+    h = Harness(tmp_path, fake)
+    errors = spy_end_relogin(h.app)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        await open_buckets(h, pilot)
+        fake.usages = {**USAGES, "1": AuthExpiredError(401, "expired")}
+        await pilot.press("r")
+        await relogin_then_leave(h, pilot, fake)
+        assert isinstance(h.app.screen, TenantsScreen)
+        assert errors == []
+        assert fake.logins == ["admin", "admin"]
+
+
+async def test_relogin_retry_after_leaving_tenants_is_ignored(tmp_path):
+    fake = GatedGridFake()
+    h = Harness(tmp_path, fake)
+    errors = spy_end_relogin(h.app)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        fake.expire_list_once = True
+        await pilot.press("r")
+        await relogin_then_leave(h, pilot, fake)
+        assert not isinstance(h.app.screen, TenantsScreen)
+        assert errors == []

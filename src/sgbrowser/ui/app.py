@@ -6,6 +6,7 @@ import asyncio
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from textual.app import App
 
@@ -19,6 +20,9 @@ from sgbrowser.credentials import (
 )
 from sgbrowser.mgmt_api import Account, ApiError, MgmtClient
 from sgbrowser.ui.modals import LoginModal, S3KeyModal
+
+if TYPE_CHECKING:
+    from sgbrowser.ui.delete_bucket import DeleteBucketScreen
 
 MgmtFactory = Callable[[str, bool], MgmtClient]  # (base_url, verify_tls)
 S3Factory = Callable[[str, S3Credentials, bool, int], S3Client]  # like make_s3_client
@@ -44,6 +48,8 @@ class SgBrowserApp(App):
         self.tenant_sessions: dict[str, TenantSession] = {}
         self.grid_username = ""  # not a secret; prefills the re-login dialog
         self.shutting_down = False
+        # The running DeleteBucketScreen, if any: quitting asks first and cancels it.
+        self.active_delete: DeleteBucketScreen | None = None
         self._relogin_active = False
         self._tenant_locks: dict[str, asyncio.Lock] = {}
         self._relogin_retries: list[Callable[[], None]] = []
@@ -55,7 +61,16 @@ class SgBrowserApp(App):
 
     def on_unmount(self) -> None:
         self.shutting_down = True
+        if self.active_delete is not None:
+            self.active_delete.cancel_now()  # stop queuing batches before the keys go away
         self.close_grid()
+
+    async def action_quit(self) -> None:
+        """Quit; while a bucket delete runs, ask first and cancel it before exiting."""
+        if self.active_delete is not None:
+            self.active_delete.confirm_quit()
+            return
+        self.exit()
 
     def close_tenant(self, account_id: str) -> None:
         """Close one tenant session synchronously (shutdown paths)."""
