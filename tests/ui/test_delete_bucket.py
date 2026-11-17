@@ -379,7 +379,7 @@ async def test_skipped_objects_listed(tmp_path):
         assert "2 übersprungen" in result_text(screen)
         assert "Bucket gelöscht ✔" not in result_text(screen)
         table = screen.query_one("#skipped-table", DataTable)
-        rows = sorted(list(table.get_row_at(i)) for i in range(table.row_count))
+        rows = sorted([str(c) for c in table.get_row_at(i)] for i in range(table.row_count))
         assert rows == [
             ["k00003", "v-k00003", "AccessDenied"],
             ["k00017", "v-k00017", "AccessDenied"],
@@ -505,3 +505,22 @@ async def test_x_opens_delete_screen_and_reloads_after(tmp_path):
         await wait_for(pilot, lambda: isinstance(h.app.screen, BucketsScreen))
         await wait_for(pilot, lambda: len(h.grid_fake.usage_calls) == calls + 1)  # reloaded
         assert "1" in h.app.tenant_sessions  # the session stays open
+
+
+async def test_skipped_markup_keys_listed_raw(tmp_path):
+    fake = FakeS3(n_keys=0)
+    fake.remaining = ["x[/b]", "[red]a[/red]-keep", "plain"]
+    fake.error_codes = {"x[/b]": "AccessDenied", "[red]a[/red]-keep": "AccessDenied"}
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_delete(app, pilot, fake, count=3)
+        await start_delete(pilot, screen)
+        await wait_done(pilot, screen)
+        await pilot.pause()
+        assert app.is_running
+        table = screen.query_one("#skipped-table", DataTable)
+        rows = sorted([str(c) for c in table.get_row_at(i)] for i in range(table.row_count))
+        assert rows == [
+            ["[red]a[/red]-keep", "v-[red]a[/red]-keep", "AccessDenied"],
+            ["x[/b]", "v-x[/b]", "AccessDenied"],
+        ]

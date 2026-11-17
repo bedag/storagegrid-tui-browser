@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from botocore.exceptions import ClientError
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
@@ -79,7 +80,7 @@ class ObjectsScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Static("", id="objects-status")
+        yield Static("", id="objects-status", markup=False)
         yield DataTable(id="objects-table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
@@ -154,10 +155,12 @@ class ObjectsScreen(Screen):
     def _load_failed(self, gen: int, message: str) -> None:
         if gen == self._gen and self.is_attached:
             self._update_status(self._state)
-            self.app.notify(f"Objekte konnten nicht geladen werden: {message}", severity="error")
+            self.app.notify(
+                f"Objekte konnten nicht geladen werden: {message}", severity="error", markup=False
+            )
 
     def _notify_error(self, message: str) -> None:
-        self.app.notify(message, severity="error")
+        self.app.notify(message, severity="error", markup=False)
 
     def _loaded(
         self, gen: int, target: _State, cfg: BucketLockConfig | None, page: ObjectPage
@@ -191,10 +194,11 @@ class ObjectsScreen(Screen):
         prefix = self._state.prefix
         for i, e in enumerate(self._entries):
             if isinstance(e, str):
-                table.add_row(f"📁 {e}", "", "", "", "", "", "", "", "", key=str(i))
+                # Keys are data, never markup: always wrap them in Text.
+                table.add_row(Text(f"📁 {e}"), "", "", "", "", "", "", "", "", key=str(i))
                 continue
             hold = "" if e.legal_hold is None else ("ON" if e.legal_hold else "OFF")
-            table.add_row(
+            cells = (
                 e.key[len(prefix) :] if e.key.startswith(prefix) else e.key,
                 e.version_id[:12],
                 "●" if e.is_latest else "",
@@ -204,8 +208,8 @@ class ObjectsScreen(Screen):
                 e.lock_mode or "",
                 _fmt_time(e.retain_until),
                 hold,
-                key=str(i),
             )
+            table.add_row(*(Text(c) for c in cells), key=str(i))
         if self._entries:
             table.move_cursor(row=min(keep, len(self._entries) - 1))
 
@@ -337,8 +341,8 @@ class ObjectsScreen(Screen):
             if more > 0:
                 lines.append(f"… und {more} weitere")
             msg += f", {len(result.skipped)} übersprungen:\n" + "\n".join(lines)
-            self.app.notify(msg, severity="warning", timeout=15)
+            self.app.notify(msg, severity="warning", timeout=15, markup=False)
         else:
-            self.app.notify(msg)
+            self.app.notify(msg, markup=False)
         if self.is_attached:
             self._load(self._state)

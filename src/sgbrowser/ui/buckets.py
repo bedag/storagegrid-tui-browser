@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
@@ -33,7 +34,7 @@ class BucketsScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         yield TlsWarning(self.app.grid.verify_tls)  # type: ignore[attr-defined]
-        yield Static("", id="buckets-status")
+        yield Static("", id="buckets-status", markup=False)
         yield DataTable(id="buckets-table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
@@ -76,7 +77,9 @@ class BucketsScreen(Screen):
     def _load_failed(self, gen: int, message: str) -> None:
         if gen == self._gen and self.is_attached:
             self.query_one("#buckets-status", Static).update(f"Tenant: {self.account.name}")
-            self.app.notify(f"Buckets konnten nicht geladen werden: {message}", severity="error")
+            self.app.notify(
+                f"Buckets konnten nicht geladen werden: {message}", severity="error", markup=False
+            )
 
     def _loaded(self, gen: int, usage: AccountUsage) -> None:
         if gen == self._gen and self.is_attached:
@@ -89,7 +92,9 @@ class BucketsScreen(Screen):
         table = self.query_one(DataTable)
         table.clear()
         for b in usage.buckets:
-            table.add_row(b.name, str(b.object_count), format_bytes(b.data_bytes), key=b.name)
+            table.add_row(
+                Text(b.name), str(b.object_count), format_bytes(b.data_bytes), key=b.name
+            )
         when = usage.calculation_time
         stand = when.isoformat(sep=" ", timespec="seconds") if when else "unbekannt"
         self.query_one("#buckets-status", Static).update(

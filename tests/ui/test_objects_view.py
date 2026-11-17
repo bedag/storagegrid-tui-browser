@@ -4,10 +4,12 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 from moto import mock_aws
-from test_app_grids import FakeMgmt, make_app, text_of, wait_for
+from test_app_grids import FakeMgmt, grid, make_app, text_of, wait_for
 from textual.widgets import DataTable, Static
+from textual.widgets._data_table import default_cell_formatter
 
 from sgbrowser.credentials import S3Credentials, TenantSession
+from sgbrowser.deleter import DeleteResult, SkippedObject
 from sgbrowser.ui.modals import ChoiceModal, ConfirmModal, TextPromptModal
 from sgbrowser.ui.objects_view import ObjectsScreen
 
@@ -58,7 +60,7 @@ def session_for(client):
 
 def table_rows(screen):
     t = screen.query_one(DataTable)
-    return [list(t.get_row_at(i)) for i in range(t.row_count)]
+    return [[str(c) for c in t.get_row_at(i)] for i in range(t.row_count)]
 
 
 def status(screen):
@@ -67,6 +69,8 @@ def status(screen):
 
 async def open_screen(app, pilot, client, bucket=BUCKET):
     await pilot.pause()
+    if app.grid is None:
+        app.grid = grid()
     app.push_screen(ObjectsScreen(session_for(client), bucket))
     await wait_for(pilot, lambda: isinstance(app.screen, ObjectsScreen))
     screen = app.screen
@@ -306,3 +310,80 @@ async def test_cursor_resets_after_page_change(s3, tmp_path):
         await pilot.press("pagedown")
         await wait_for(pilot, lambda: "Seite 2" in status(screen) and "Lade" not in status(screen))
         assert screen.query_one(DataTable).cursor_row == 0
+
+
+# -- external text is never markup (keys like "x[/b]" must not crash or change) ------
+
+# Sorted. Listing uses Delimiter "/", so keys containing "/" appear as folders here.
+MARKUP_KEYS = ["[bold]b", "[red]a-keep", "z"]
+
+
+async def test_markup_like_keys_shown_raw(s3, tmp_path):
+    for k in MARKUP_KEYS + ["[red]d[/x"]:
+        put(s3, k)
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        assert [r[0] for r in table_rows(screen)] == ["📁 [red]d[/"] + MARKUP_KEYS
+        # What is drawn, not just what is stored: plain str cells would be parsed as markup.
+        t = screen.query_one(DataTable)
+        drawn = [default_cell_formatter(t.get_row_at(i)[0]).plain for i in range(t.row_count)]
+        assert drawn == ["📁 [red]d[/"] + MARKUP_KEYS
+        await pilot.pause()
+        assert app.is_running
+
+
+async def test_confirm_dialog_shows_raw_markup_key(s3, tmp_path):
+    for k in MARKUP_KEYS:
+        put(s3, k)
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        await pilot.press("down", "x")  # cursor on "[red]a-keep"
+        await wait_for(pilot, lambda: isinstance(app.screen, ChoiceModal))
+        title = text_of(app.screen.query_one("#choice-title", Static))
+        assert title == "Löschen: [red]a-keep"
+        assert "[v] Nur diese Version" in [text_of(w) for w in app.screen.query(Static)]
+        await pilot.press("v")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        confirm_text = text_of(app.screen.query_one("#confirm-text", Static))
+        assert "\nKey: [red]a-keep\n" in confirm_text
+        await pilot.press("y")
+        await wait_for(pilot, lambda: [v["Key"] for v in versions(s3)] == ["[bold]b", "z"])
+        await wait_for(pilot, lambda: [r[0] for r in table_rows(screen)] == ["[bold]b", "z"])
+        assert app.is_running
+
+
+async def test_confirm_dialog_with_closing_tag_key_does_not_crash(s3, tmp_path):
+    put(s3, "x[/b]")
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        assert [r[0] for r in table_rows(screen)] == ["📁 x[/"]
+        await pilot.press("enter")  # into the "folder" x[/
+        await wait_for(pilot, lambda: [r[0] for r in table_rows(screen)] == ["b]"])
+        await pilot.press("x")
+        await wait_for(pilot, lambda: isinstance(app.screen, ChoiceModal))
+        assert text_of(app.screen.query_one("#choice-title", Static)) == "Löschen: x[/b]"
+        await pilot.press("v")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        assert "\nKey: x[/b]\n" in text_of(app.screen.query_one("#confirm-text", Static))
+        await pilot.pause()
+        assert app.is_running
+
+
+async def test_skipped_markup_keys_notify_without_crash(s3, tmp_path):
+    put(s3, "doc")
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_screen(app, pilot, s3)
+        skipped = [SkippedObject(k, "v1", "AccessDenied", "m[/i]") for k in ["x[/b]", "[red]a"]]
+        screen._deleted(DeleteResult(0, skipped, False, False, None))
+        screen._notify_error("Löschen fehlgeschlagen: x[/b]")
+        for _ in range(5):
+            await pilot.pause()
+        assert app.is_running
+        mine = [n for n in app._notifications if "x[/b]" in n.message]
+        assert len(mine) == 2
+        # Toast.render() parses the message as markup unless markup=False: "x[/b]" raises.
+        assert all(not n.markup for n in mine)

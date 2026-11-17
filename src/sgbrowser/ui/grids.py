@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
@@ -26,7 +27,9 @@ class GridsScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Static("Keine Grids konfiguriert – mit [a] ein Grid hinzufügen.", id="grids-empty")
+        yield Static(
+            "Keine Grids konfiguriert – mit [a] ein Grid hinzufügen.", id="grids-empty", markup=False
+        )
         yield DataTable(id="grids-table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
@@ -43,9 +46,8 @@ class GridsScreen(Screen):
         table = self.query_one(DataTable)
         table.clear()
         for g in self._grids:
-            table.add_row(
-                g.name, g.admin_url, g.s3_url, "ja" if g.verify_tls else "NEIN", key=g.name
-            )
+            cells = (g.name, g.admin_url, g.s3_url, "ja" if g.verify_tls else "NEIN")
+            table.add_row(*(Text(c) for c in cells), key=g.name)
         self.query_one("#grids-empty").display = not self._grids
         table.display = bool(self._grids)
         if select is not None:

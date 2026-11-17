@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
@@ -46,7 +47,7 @@ class TenantsScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         yield TlsWarning(self.app.grid.verify_tls)  # type: ignore[attr-defined]
-        yield Static("", id="tenants-status")
+        yield Static("", id="tenants-status", markup=False)
         yield DataTable(id="tenants-table", cursor_type="row", zebra_stripes=True)
         yield Footer()
 
@@ -88,7 +89,9 @@ class TenantsScreen(Screen):
 
     def _load_failed(self, gen: int, message: str) -> None:
         if gen == self._gen and self.is_attached:
-            self.app.notify(f"Tenants konnten nicht geladen werden: {message}", severity="error")
+            self.app.notify(
+                f"Tenants konnten nicht geladen werden: {message}", severity="error", markup=False
+            )
 
     def _accounts_loaded(self, gen: int, accounts: list[Account]) -> None:
         if gen != self._gen or not self.is_attached:
@@ -179,7 +182,8 @@ class TenantsScreen(Screen):
             else:
                 used = format_bytes(usage.data_bytes)
                 pct = format_percent(usage.data_bytes, a.quota_bytes)
-            table.add_row(a.name, a.id, format_bytes(a.quota_bytes), used, pct, key=a.id)
+            cells = (a.name, a.id, format_bytes(a.quota_bytes), used, pct)
+            table.add_row(*(Text(c) for c in cells), key=a.id)
         if selected is not None:
             for i, a in enumerate(rows):
                 if a.id == selected.id:

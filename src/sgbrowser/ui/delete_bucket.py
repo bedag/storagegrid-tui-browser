@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 
 from botocore.exceptions import ClientError
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
@@ -137,19 +138,19 @@ class DeleteBucketScreen(Screen):
         yield Header()
         yield TlsWarning(self.app.grid.verify_tls)  # type: ignore[attr-defined]
         with VerticalScroll():
-            yield Static("", id="delete-summary")
+            yield Static("", id="delete-summary", markup=False)
             with Vertical(id="delete-form"):
                 yield Checkbox(GOVERNANCE_LABEL, False, id="governance")
                 yield Label("Zum Bestätigen Bucket-Namen eintippen")
                 yield Input(id="confirm-name")
                 yield Button("Löschen", id="delete-button", variant="error", disabled=True)
             with Vertical(id="delete-progress"):
-                yield Static("", id="progress-status")
-                yield Static("", id="progress-text")
+                yield Static("", id="progress-status", markup=False)
+                yield Static("", id="progress-text", markup=False)
                 yield ProgressBar(id="progress-bar", show_eta=False)
-            yield Static("", id="delete-result")
+            yield Static("", id="delete-result", markup=False)
             yield DataTable(id="skipped-table", cursor_type="row", zebra_stripes=True)
-            yield Static("", id="skipped-more")
+            yield Static("", id="skipped-more", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -421,7 +422,7 @@ class DeleteBucketScreen(Screen):
         table = self.query_one("#skipped-table", DataTable)
         table.display = True
         for s in result.skipped[:SKIPPED_ROWS_MAX]:
-            table.add_row(s.key, s.version_id or "", s.code)
+            table.add_row(Text(s.key), Text(s.version_id or ""), Text(s.code))
         more = len(result.skipped) - SKIPPED_ROWS_MAX
         if more > 0:
             self.query_one("#skipped-more", Static).update(f"… und {more} weitere")

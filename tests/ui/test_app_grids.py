@@ -78,7 +78,7 @@ async def test_lists_grids_from_config(tmp_path):
         await pilot.pause()
         table = app.screen.query_one(DataTable)
         assert table.row_count == 2
-        assert [table.get_row_at(i)[0] for i in range(2)] == ["a", "b"]
+        assert [str(table.get_row_at(i)[0]) for i in range(2)] == ["a", "b"]
 
 
 async def test_add_grid_saves_config(tmp_path):
@@ -211,3 +211,19 @@ async def test_password_not_persisted(tmp_path):
             assert all("hunter2-xyz" not in i.value for i in screen.query(Input))
     assert "hunter2-xyz" not in path.read_text(encoding="utf-8")
     assert "hunter2-xyz" not in repr(vars(app))
+
+
+async def test_grid_name_with_markup_shown_raw(tmp_path):
+    from textual.widgets._data_table import default_cell_formatter
+
+    g = GridConfig("g[/b]", "https://a.example", "https://s.example", True)
+    app, _, _ = make_app(tmp_path, [g])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        table = app.screen.query_one(DataTable)
+        assert default_cell_formatter(table.get_row_at(0)[0]).plain == "g[/b]"
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(app.screen, LoginModal))
+        assert text_of(app.screen.query_one("#login-title", Static)) == "Login: g[/b]"
+        await pilot.pause()
+        assert app.is_running

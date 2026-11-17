@@ -44,8 +44,8 @@ class LoginModal(ModalScreen[tuple[str, str] | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label(self._title, id="login-title")
-            yield Static(self._error, id="login-error", classes="error")
+            yield Label(self._title, id="login-title", markup=False)
+            yield Static(self._error, id="login-error", classes="error", markup=False)
             yield Label("Benutzer")
             yield Input(value=self._username, id="login-user")
             yield Label("Passwort")
@@ -85,8 +85,8 @@ class ConfirmModal(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label(self._text, id="confirm-text")
-            yield Label("[y] Ja    [n/Enter] Nein")
+            yield Label(self._text, id="confirm-text", markup=False)
+            yield Label("[y] Ja    [n/Enter] Nein", markup=False)
 
     def action_yes(self) -> None:
         self.dismiss(True)
@@ -108,7 +108,7 @@ class TextPromptModal(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label(self._label)
+            yield Label(self._label, markup=False)
             yield Input(placeholder=self._placeholder, id="prompt-input")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -128,7 +128,7 @@ class S3KeyModal(ModalScreen[S3Credentials | None]):
     def compose(self) -> ComposeResult:
         with Vertical():
             yield Label("S3-Zugangsdaten eingeben")
-            yield Static("", id="s3key-error", classes="error")
+            yield Static("", id="s3key-error", classes="error", markup=False)
             yield Label("Access Key")
             yield Input(id="s3key-access")
             yield Label("Secret Key")
@@ -169,7 +169,7 @@ class GridFormModal(ModalScreen[GridConfig | None]):
         g = self._existing
         with Vertical():
             yield Label("Grid bearbeiten" if g else "Grid hinzufügen")
-            yield Static("", id="grid-error", classes="error")
+            yield Static("", id="grid-error", classes="error", markup=False)
             yield Label("Name")
             yield Input(value=g.name if g else "", id="grid-name")
             yield Label("Admin-URL (https://…)")
@@ -229,10 +229,10 @@ class ChoiceModal(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical():
-            yield Label(self._title, id="choice-title")
-            yield Label("[v] Nur diese Version")
-            yield Label("[a] Alle Versionen dieses Keys")
-            yield Label("[Esc] Abbrechen")
+            yield Label(self._title, id="choice-title", markup=False)
+            yield Label("[v] Nur diese Version", markup=False)
+            yield Label("[a] Alle Versionen dieses Keys", markup=False)
+            yield Label("[Esc] Abbrechen", markup=False)
 
     def action_choose(self, choice: str) -> None:
         self.dismiss(choice)

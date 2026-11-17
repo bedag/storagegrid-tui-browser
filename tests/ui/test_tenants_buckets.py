@@ -133,7 +133,7 @@ async def open_tenants(h, pilot):
 
 
 def rows(table: DataTable):
-    return [list(table.get_row_at(i)) for i in range(table.row_count)]
+    return [[str(c) for c in table.get_row_at(i)] for i in range(table.row_count)]
 
 
 def names(h):

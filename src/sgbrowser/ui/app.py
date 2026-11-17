@@ -289,7 +289,7 @@ class SgBrowserApp(App):
             if key_id is not None:
                 await asyncio.to_thread(_delete_key_quietly, mgmt, key_id)
             await asyncio.to_thread(_discard, mgmt)
-            self.notify(f"Tenant-Zugriff fehlgeschlagen: {exc}", severity="error")
+            self.notify(f"Tenant-Zugriff fehlgeschlagen: {exc}", severity="error", markup=False)
             return None
         session = TenantSession(account.id, mgmt, creds, key_id, s3)
         if self.shutting_down or self.grid is None:
