@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -30,7 +32,7 @@ def make_s3_client(
     max_pool: int,
 ) -> S3Client:
     """Build a boto3 S3 client with explicit credentials (no AWS env/config needed)."""
-    return boto3.client(
+    client = boto3.client(
         "s3",
         endpoint_url=endpoint_url,
         aws_access_key_id=creds.access_key,
@@ -41,8 +43,31 @@ def make_s3_client(
             s3={"addressing_style": "path"},
             max_pool_connections=max_pool,
             retries={"max_attempts": 5, "mode": "standard"},
+            # Only checksums the API requires; no flexible checksums on every request.
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
         ),
     )
+    client.meta.events.register("before-sign.s3.DeleteObjects", _add_content_md5)
+    return client
+
+
+def _add_content_md5(request, **kwargs) -> None:
+    """DeleteObjects needs Content-MD5 on StorageGRID; boto3 >= 1.36 only sends a CRC32.
+
+    Runs before signing, so the header is covered by the signature.
+    """
+    if "Content-MD5" in request.headers:
+        return
+    body = request.body or b""
+    if isinstance(body, str):
+        body = body.encode("utf-8")
+    elif not isinstance(body, bytes):  # file-like body
+        pos = body.tell()
+        data = body.read()
+        body.seek(pos)
+        body = data
+    request.headers["Content-MD5"] = base64.b64encode(hashlib.md5(body).digest()).decode("ascii")
 
 
 def try_create_temp_key(
