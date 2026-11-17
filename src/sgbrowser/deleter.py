@@ -152,6 +152,9 @@ def delete_bucket(
 
     def run_batch(batch: list[ObjectRef]) -> None:
         try:
+            if cancel.is_set():
+                # Queued but not started: drop it. Only in-flight requests may finish.
+                return
             deleted, batch_skipped = _delete_batch(s3, bucket, batch, bypass_governance)
             with lock:
                 counters["deleted"] += deleted

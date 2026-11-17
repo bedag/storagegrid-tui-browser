@@ -310,6 +310,28 @@ def test_cancel_stops_submitting():
     assert time.monotonic() - started < 5
 
 
+def test_cancel_drops_queued_batches():
+    workers = 4
+    pages = [[(f"k{i}", "v")] for i in range(50)]
+    fake = FakeS3([pages], delay=0.1)
+    cancel = threading.Event()
+    calls_at_cancel = []
+
+    def on_progress(p):
+        if not cancel.is_set():
+            calls_at_cancel.append(len(fake.delete_calls))
+            cancel.set()
+
+    result = _run(fake, workers=workers, cancel=cancel, progress=on_progress)
+
+    assert result.cancelled is True
+    assert calls_at_cancel
+    # semaphore allows workers*2 submitted batches; the queued ones must not run
+    assert len(fake.delete_calls) <= calls_at_cancel[0] + workers
+    assert len(fake.delete_calls) <= workers
+    assert fake.delete_bucket_calls == 0
+
+
 def test_cancel_before_start_submits_nothing():
     fake = FakeS3([[[("a", "1")]]])
     cancel = threading.Event()
