@@ -26,7 +26,10 @@ TB = 10**12
 
 def usage(data_bytes=0, buckets=()):
     return AccountUsage(
-        datetime(2026, 11, 17, 8, 30, tzinfo=timezone.utc), 0, data_bytes, list(buckets)
+        datetime(2026, 11, 17, 8, 30, tzinfo=timezone.utc),
+        sum(b.object_count for b in buckets),
+        data_bytes,
+        list(buckets),
     )
 
 
@@ -159,8 +162,8 @@ async def test_tenants_show_quota_and_usage(tmp_path):
         await open_tenants(h, pilot)
         await wait_for(pilot, lambda: rows(h.app.screen.query_one(DataTable))[0][3] != "…")
         by_name = {r[0]: r for r in rows(h.app.screen.query_one(DataTable))}
-        assert by_name["finance"][2:] == ["10.00 TB", "7.31 TB", "73%"]
-        assert by_name["ops"][2:] == ["unlimited", "2.00 TB", "–"]
+        assert by_name["finance"][2:] == ["10.00 TB", "17", "7.31 TB", "73%"]
+        assert by_name["ops"][2:] == ["unlimited", "0", "2.00 TB", "–"]
 
 
 async def test_failed_usage_shows_question_mark(tmp_path):
@@ -170,8 +173,8 @@ async def test_failed_usage_shows_question_mark(tmp_path):
         await open_tenants(h, pilot)
         await wait_for(pilot, lambda: all(r[3] != "…" for r in rows(h.app.screen.query_one(DataTable))))
         by_name = {r[0]: r for r in rows(h.app.screen.query_one(DataTable))}
-        assert by_name["ops"][3:] == ["?", "?"]
-        assert by_name["finance"][4] == "73%"
+        assert by_name["ops"][3:] == ["?", "?", "?"]
+        assert by_name["finance"][5] == "73%"
 
 
 async def test_filter_tenants(tmp_path):
@@ -532,3 +535,15 @@ async def test_relogin_retry_after_leaving_tenants_is_ignored(tmp_path):
         await relogin_then_leave(h, pilot, fake)
         assert not isinstance(h.app.screen, TenantsScreen)
         assert errors == []
+
+
+async def test_column_headers(tmp_path):
+    h = Harness(tmp_path)
+    async with h.app.run_test() as pilot:
+        await open_tenants(h, pilot)
+        labels = [str(c.label) for c in h.app.screen.query_one(DataTable).ordered_columns]
+        assert labels == ["Tenants", "Account-ID", "Quota", "Objekte", "Belegt", "%"]
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: type(h.app.screen).__name__ == "BucketsScreen")
+        labels = [str(c.label) for c in h.app.screen.query_one(DataTable).ordered_columns]
+        assert labels == ["Buckets", "Objekte", "Grösse"]

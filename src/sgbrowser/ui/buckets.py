@@ -39,7 +39,7 @@ class BucketsScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one(DataTable).add_columns("Name", "Objekte", "Grösse")
+        self.query_one(DataTable).add_columns("Buckets", "Objekte", "Grösse")
         self.query_one(DataTable).focus()
         if self._usage is not None:
             self._refresh_view()

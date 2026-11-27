@@ -53,7 +53,7 @@ class TenantsScreen(Screen):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("Name", "Account-ID", "Quota", "Belegt", "%")
+        table.add_columns("Tenants", "Account-ID", "Quota", "Objekte", "Belegt", "%")
         table.focus()
         self._load()
 
@@ -176,13 +176,14 @@ class TenantsScreen(Screen):
         for a in rows:
             usage = self._usage.get(a.id)
             if a.id not in self._usage:
-                used = pct = "…"
+                objects = used = pct = "…"
             elif usage is None:
-                used = pct = "?"
+                objects = used = pct = "?"
             else:
+                objects = str(usage.object_count)
                 used = format_bytes(usage.data_bytes)
                 pct = format_percent(usage.data_bytes, a.quota_bytes)
-            cells = (a.name, a.id, format_bytes(a.quota_bytes), used, pct)
+            cells = (a.name, a.id, format_bytes(a.quota_bytes), objects, used, pct)
             table.add_row(*(Text(c) for c in cells), key=a.id)
         if selected is not None:
             for i, a in enumerate(rows):

@@ -37,4 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     # Fallback: close_grid() is idempotent, so running it after a normal unmount is harmless.
     atexit.register(app.close_grid)
     app.run()
+    # Notfall-Option: Maus komplett abschalten, damit das Terminal selbst
+    # markieren/kopieren kann (z. B. Account-ID). Dazu die Zeile oben durch
+    # diese ersetzen. Normalerweise reicht Shift + Markieren im Terminal.
+    # app.run(mouse=False)
     return 0
