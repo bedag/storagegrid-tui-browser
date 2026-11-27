@@ -46,6 +46,9 @@ def make_s3_client(
             # Only checksums the API requires; no flexible checksums on every request.
             request_checksum_calculation="when_required",
             response_checksum_validation="when_required",
+            # Empty map = connect directly; botocore would otherwise take
+            # HTTP(S)_PROXY from the environment (same reason as MgmtClient).
+            proxies={},
         ),
     )
     client.meta.events.register("before-sign.s3.DeleteObjects", _add_content_md5)

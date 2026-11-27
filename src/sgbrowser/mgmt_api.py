@@ -97,14 +97,14 @@ def _parse_time(value: str | None) -> datetime | None:
 
 
 def _is_v4(value: object) -> bool:
-    """True for API version 4 as the server may spell it: 4, 4.0 or "4"."""
+    """True for major API version 4 in any spelling: 4, 4.0, 4.1, "4" or "4.1"."""
     if isinstance(value, bool):
         return False
     if isinstance(value, (int, float)):
-        return value == 4
+        return int(value) == 4
     if isinstance(value, str):
         try:
-            return float(value) == 4
+            return int(value.split(".", 1)[0]) == 4
         except ValueError:
             return False
     return False
@@ -120,7 +120,12 @@ class MgmtClient:
     ):
         self._base_url = base_url.rstrip("/")
         self._token: str | None = None
-        self._http = httpx.Client(verify=verify_tls, transport=transport, timeout=timeout)
+        # trust_env=False: connect directly, ignoring HTTP(S)_PROXY from the
+        # environment — the admin interface is internal and a corporate proxy
+        # rejects CONNECT to it ("500 Internal Server Error").
+        self._http = httpx.Client(
+            verify=verify_tls, transport=transport, timeout=timeout, trust_env=False
+        )
 
     def __repr__(self) -> str:
         return f"MgmtClient(base_url={self._base_url!r}, authenticated={self._token is not None})"

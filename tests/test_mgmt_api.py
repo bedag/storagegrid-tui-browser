@@ -45,12 +45,12 @@ def test_check_version_missing_v4():
         make(lambda r: ok([2, 3])).check_api_version()
 
 
-@pytest.mark.parametrize("versions", [[4], ["4"], [4.0], ["3", "4"]])
+@pytest.mark.parametrize("versions", [[4], ["4"], [4.0], ["3", "4"], ["4.1"], [4.1], ["3.4", "4.1"]])
 def test_check_version_accepts_number_or_string(versions):
     make(lambda r: ok(versions)).check_api_version()
 
 
-@pytest.mark.parametrize("versions", [["3"], ["4.1"], [True], [None], ["x"], {"4": 1}])
+@pytest.mark.parametrize("versions", [["3"], ["3.9"], ["5"], [True], [None], ["x"], {"4": 1}])
 def test_check_version_rejects_other_values(versions):
     with pytest.raises(UnsupportedApiError):
         make(lambda r: ok(versions)).check_api_version()
@@ -288,3 +288,41 @@ def test_close():
     c = make(lambda r: ok([]))
     c.close()
     assert c._http.is_closed
+
+
+def test_ignores_proxy_environment(monkeypatch):
+    # The admin interface is reached directly; a corporate proxy from the
+    # environment answered CONNECT with "500 Internal Server Error".
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.invalid:3128")
+    client = MgmtClient("https://admin.example", verify_tls=True)
+    try:
+        assert client._http._mounts == {}
+    finally:
+        client.close()
+
+
+def test_login_with_real_storagegrid_response_shape():
+    # Exact shape returned by a StorageGRID 11.9 admin node for POST /api/v4/authorize.
+    token = "ce26f0f8-119c-48d7-aadd-9c3693a8750d"
+
+    def h(req):
+        if req.url.path == "/api/v4/authorize":
+            return httpx.Response(
+                200,
+                json={
+                    "responseTime": "2026-11-27T14:01:46.380Z",
+                    "status": "success",
+                    "apiVersion": "4.1",
+                    "data": token,
+                },
+            )
+        assert req.headers["Authorization"] == f"Bearer {token}"
+        return httpx.Response(
+            200, json={"responseTime": "x", "status": "success", "apiVersion": "4.1", "data": []}
+        )
+
+    c = make(h)
+    c.login("u", "p")
+    assert c.list_accounts() == []

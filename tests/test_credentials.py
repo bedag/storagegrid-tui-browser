@@ -176,3 +176,12 @@ def test_other_operations_get_no_content_md5():
         client.list_object_versions(Bucket="bk")
 
     assert "Content-MD5" not in seen["headers"]
+
+
+def test_make_s3_client_ignores_proxy_environment(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    client = make_s3_client("https://s3.example:10443", S3Credentials("AK", "SK"), True, 4)
+    proxy_config = client._endpoint.http_session._proxy_config
+    assert proxy_config.proxy_url_for("https://s3.example:10443/bucket") is None
+    assert proxy_config.proxy_url_for("http://s3.example/bucket") is None

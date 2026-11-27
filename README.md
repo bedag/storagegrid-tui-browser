@@ -62,6 +62,11 @@ verify_tls = true       # false nur für Tests mit selbstsigniertem Zertifikat (
 "12345678901234567890" = "https://s3-other.grid.example.org:8082"
 ```
 
+**Proxy:** `sgbrowser` verbindet sich immer direkt mit Admin-Interface und S3-Endpunkt.
+Proxy-Variablen der Umgebung (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`) werden bewusst
+ignoriert, weil ein Firmen-Proxy interne Grid-Adressen typischerweise ablehnt
+(Meldung „Verbindung fehlgeschlagen: 500 Internal Server Error“).
+
 ## Bedienung und Tastenübersicht
 
 Ablauf: Grid wählen und mit Grid-Admin-Login verbinden → Tenant wählen → Bucket öffnen
