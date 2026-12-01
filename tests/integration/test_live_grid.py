@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -150,10 +152,16 @@ def test_retention_and_legal_hold_read(tenant_session, make_bucket):
     s3 = tenant_session.s3
     bucket = make_bucket(object_lock=True)  # skips if the grid has no Object Lock
     until = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
+    body = b"x"
     s3.put_object(
         Bucket=bucket,
         Key="held.txt",
-        Body=b"x",
+        Body=body,
+        # StorageGRID requires a Content-MD5 or x-amz-checksum-* *header* when Object
+        # Lock parameters are sent. boto3 doesn't treat PutObject as checksum-required
+        # (client uses "when_required"), and ChecksumAlgorithm would send the checksum
+        # as an aws-chunked trailer, not a header — so set Content-MD5 explicitly.
+        ContentMD5=base64.b64encode(hashlib.md5(body).digest()).decode("ascii"),
         ObjectLockMode="GOVERNANCE",
         ObjectLockRetainUntilDate=until,
         ObjectLockLegalHoldStatus="ON",
