@@ -25,7 +25,7 @@ python scripts/build_bundle.py            # erzeugt dist/sgbrowser-bundle/
 |-----------------------|----------------------|
 | `.\install.ps1`       | `./install.sh`       |
 
-Das legt `.venv` an (Python >= 3.14, bevorzugt 3.15) und installiert offline aus `wheels/`
+Das legt `.venv` an (Python >= 3.14, sucht zuerst `py -3.14` bzw. `python3.14`) und installiert offline aus `wheels/`
 (`--no-index --find-links wheels`). Start danach mit `.venv\Scripts\sgbrowser.exe` bzw.
 `.venv/bin/sgbrowser`. sgbrowser und alle Laufzeit-Abhängigkeiten sind reines Python
 (`*-none-any.whl`), das Bundle läuft daher auf Windows und Linux. Auch die

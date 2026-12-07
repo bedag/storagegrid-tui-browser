@@ -107,7 +107,7 @@ def build(out: Path) -> Path:
 _PS_VENV = r"""$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $py = $null
-foreach ($cand in @(@("py", "-3.15"), @("py", "-3"), @("python3"), @("python"))) {
+foreach ($cand in @(@("py", "-3.14"), @("py", "-3"), @("python3"), @("python"))) {
     if (Get-Command $cand[0] -ErrorAction SilentlyContinue) {
         $extra = @($cand | Select-Object -Skip 1)
         & $cand[0] @extra -c "import sys; sys.exit(0 if sys.version_info >= (3, 14) else 1)" 2>$null
@@ -124,7 +124,7 @@ _SH_VENV = r"""#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
 PY=""
-for cand in python3.15 python3 python; do
+for cand in python3.14 python3 python; do
     if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 14) else 1)'; then
         PY="$cand"
         break
