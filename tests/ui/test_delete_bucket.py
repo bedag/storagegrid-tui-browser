@@ -237,6 +237,31 @@ async def test_full_delete_shows_success(moto_s3, tmp_path):
         assert app.active_delete is None
 
 
+async def test_indeterminate_bar_stops_when_done(moto_s3, tmp_path):
+    # Usage reports 0 objects (StorageGRID computes usage with a delay): the bar starts
+    # indeterminate (bouncing) and must settle at 100 % once the bucket is deleted.
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_delete(app, pilot, moto_s3, count=0)
+        await start_delete(pilot, screen)
+        await wait_done(pilot, screen)
+        assert "Bucket gelöscht ✔" in result_text(screen)
+        bar = screen.query_one(ProgressBar)
+        assert bar.total is not None  # no longer bouncing
+        assert bar.progress == bar.total
+
+
+async def test_bar_full_on_success_when_usage_overestimates(moto_s3, tmp_path):
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_delete(app, pilot, moto_s3, count=1000)  # real count is 300
+        await start_delete(pilot, screen)
+        await wait_done(pilot, screen)
+        assert "Bucket gelöscht ✔" in result_text(screen)
+        bar = screen.query_one(ProgressBar)
+        assert bar.progress == bar.total
+
+
 async def test_governance_checkbox_requires_second_confirm(tmp_path):
     fake = FakeS3(lock_enabled=True)
     app, _, _ = make_app(tmp_path)
@@ -345,6 +370,27 @@ async def test_cancel_during_delete(tmp_path):
         assert len(fake.remaining) > 0  # bucket still has objects
         await pilot.press("escape")  # now: back
         await wait_for(pilot, lambda: not isinstance(app.screen, DeleteBucketScreen))
+
+
+async def test_indeterminate_bar_stops_after_cancel(tmp_path):
+    fake = FakeS3(n_keys=500, page=10)
+    fake.gate.clear()
+    app, _, _ = make_app(tmp_path)
+    async with app.run_test() as pilot:
+        screen = await open_delete(app, pilot, fake, count=0, workers=1)
+        await start_delete(pilot, screen)
+        await wait_for(pilot, lambda: bool(fake.delete_calls))
+        assert screen.query_one(ProgressBar).total is None  # bouncing while it runs
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        await pilot.press("y")
+        await wait_for(pilot, lambda: app.screen is screen)
+        fake.gate.set()
+        await wait_done(pilot, screen)
+        assert "abgebrochen" in result_text(screen)
+        bar = screen.query_one(ProgressBar)
+        assert bar.total is not None  # stopped bouncing
+        assert bar.progress < bar.total  # not shown as complete
 
 
 async def test_cancel_declined_keeps_running(tmp_path):

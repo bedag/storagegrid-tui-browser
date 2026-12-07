@@ -380,8 +380,25 @@ class DeleteBucketScreen(Screen):
         if not self.is_attached:
             return
         self._render_progress()
+        self._settle_bar(result)
         self._show_result(result, error)
         self.refresh_bindings()
+
+    def _settle_bar(self, result: DeleteResult | None) -> None:
+        """Put the bar in a final, static state.
+
+        An indeterminate bar (usage reported 0 objects) keeps bouncing until it gets a
+        total, and an overestimated total would leave a successful run below 100 %.
+        """
+        bar = self.query_one(ProgressBar)
+        if result is not None and result.bucket_deleted:
+            total = bar.total if bar.total is not None else max(result.deleted, 1)
+            bar.update(total=total, progress=total)
+        elif bar.total is None:
+            p = self._progress
+            done = p.deleted if p is not None else 0
+            listed = p.listed if p is not None else 0
+            bar.update(total=max(listed, done, 1), progress=done)
 
     def _show_result(self, result: DeleteResult | None, error: str | None) -> None:
         status = self.query_one("#progress-status", Static)
