@@ -135,22 +135,37 @@ done
 VENV_PY=.venv/bin/python
 """
 
+# The version stays the same between builds, so a plain `pip install sgbrowser` into an
+# existing .venv would answer "Requirement already satisfied" and keep the old code.
+# Install dependencies first, then always replace sgbrowser itself.
+_PS_REINSTALL = (
+    "& $venvPy -m pip install --no-index --find-links wheels --force-reinstall --no-deps sgbrowser\n"
+    'if ($LASTEXITCODE -ne 0) { throw "Installation fehlgeschlagen" }\n'
+)
+_SH_REINSTALL = (
+    '"$VENV_PY" -m pip install --no-index --find-links wheels --force-reinstall --no-deps sgbrowser\n'
+)
+
 SCRIPTS = {
     "install.ps1": _PS_VENV
     + "& $venvPy -m pip install --no-index --find-links wheels sgbrowser\n"
     'if ($LASTEXITCODE -ne 0) { throw "Installation fehlgeschlagen" }\n'
-    'Write-Host "Fertig. Start: .venv\\Scripts\\sgbrowser.exe"\n',
+    + _PS_REINSTALL
+    + 'Write-Host "Fertig. Start: .venv\\Scripts\\sgbrowser.exe"\n',
     "install.sh": _SH_VENV
     + '"$VENV_PY" -m pip install --no-index --find-links wheels sgbrowser\n'
-    'echo "Fertig. Start: .venv/bin/sgbrowser"\n',
+    + _SH_REINSTALL
+    + 'echo "Fertig. Start: .venv/bin/sgbrowser"\n',
     "run-tests.ps1": _PS_VENV
     + '& $venvPy -m pip install --no-index --find-links wheels sgbrowser pytest pytest-asyncio\n'
     'if ($LASTEXITCODE -ne 0) { throw "Installation fehlgeschlagen" }\n'
-    '& $venvPy -m pytest -o addopts="" -m integration tests/integration -v\n'
+    + _PS_REINSTALL
+    + '& $venvPy -m pytest -o addopts="" -m integration tests/integration -v\n'
     "exit $LASTEXITCODE\n",
     "run-tests.sh": _SH_VENV
     + '"$VENV_PY" -m pip install --no-index --find-links wheels sgbrowser pytest pytest-asyncio\n'
-    'exec "$VENV_PY" -m pytest -o addopts="" -m integration tests/integration -v\n',
+    + _SH_REINSTALL
+    + 'exec "$VENV_PY" -m pytest -o addopts="" -m integration tests/integration -v\n',
 }
 
 

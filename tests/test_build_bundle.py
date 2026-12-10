@@ -70,3 +70,24 @@ def test_bundle_installs_offline(tmp_path):
     )
     assert run.returncode == 0, run.stdout + run.stderr
     assert "7 skipped" in run.stdout, run.stdout
+
+
+def _bundle_scripts():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("build_bundle", ROOT / "scripts" / "build_bundle.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.SCRIPTS
+
+
+@pytest.mark.parametrize("name", ["install.ps1", "install.sh", "run-tests.ps1", "run-tests.sh"])
+def test_scripts_reinstall_sgbrowser_into_existing_venv(name):
+    # The version stays 0.1.0 between builds; a plain `pip install sgbrowser` into an
+    # existing .venv answers "Requirement already satisfied" and keeps the OLD code.
+    script = _bundle_scripts()[name]
+    assert "--force-reinstall --no-deps sgbrowser" in script
+    lines = script.splitlines()
+    deps = next(i for i, l in enumerate(lines) if "--find-links wheels sgbrowser" in l)
+    force = next(i for i, l in enumerate(lines) if "--force-reinstall" in l)
+    assert force > deps  # dependencies first, then always replace sgbrowser itself
